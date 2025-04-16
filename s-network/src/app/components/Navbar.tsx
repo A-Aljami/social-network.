@@ -130,19 +130,29 @@ export default function Navbar() {
                 <Link
                   href="/chats"
                   className={`px-3 py-2 mx-2 rounded-md text-sm font-medium ${
-                    pathname === "/chats" || pathname.startsWith("/chats/")
-                      ? "bg-indigo-100 text-indigo-700"
-                      : "text-gray-700 hover:bg-gray-100"
+                  pathname === "/chats" || pathname.startsWith("/chats/")
+                    ? "bg-indigo-100 text-indigo-700"
+                    : "text-gray-700 hover:bg-gray-100"
                   }`}
                 >
                   Chat
                 </Link>
                 <Link
+                  href="/group"
+                  className={`px-3 py-2 mx-2 rounded-md text-sm font-medium ${
+                  pathname === "/group" || pathname.startsWith("/group/")
+                    ? "bg-indigo-100 text-indigo-700"
+                    : "text-gray-700 hover:bg-gray-100"
+                  }`}
+                >
+                  Group
+                </Link>
+                <Link
                   href="/profile"
                   className={`px-3 py-2 mx-2 rounded-md text-sm font-medium ${
-                    pathname === "/profile"
-                      ? "bg-indigo-100 text-indigo-700"
-                      : "text-gray-700 hover:bg-gray-100"
+                  pathname === "/profile"
+                    ? "bg-indigo-100 text-indigo-700"
+                    : "text-gray-700 hover:bg-gray-100"
                   }`}
                 >
                   Profile
