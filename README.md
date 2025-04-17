@@ -2,11 +2,13 @@
 
 # My Work websoceit
 
-- [ ] WebSocit
-    -[] section for the rquest chat (private if no one follow each other)
-    -[] chat
-    -[] privat chat
-    -[] emojes
+- [ ] Websoceit
+
+    - [ ] section for the rquest chat (private if no one follow each other)
+    - [x] public chat
+    - [x] chat
+    - [ ] privat chat
+    - [x] emojes
 - [ ] group
     - [x] fronted group how to be but still not done
     - [ ] section for the rquest group
@@ -22,7 +24,7 @@
         - Day/Time
         - 2 Options (at least): Going  Not going
 
-- [ ] Notifications c
+- [ ] Notifications 
     - [] for msg user and group 
     - [] request chat and group
 if Done :
