@@ -1,16 +1,18 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/sessions"
+	"github.com/gorilla/websocket"
 
 	"s-network/backend/pkg/db/sqlite"
 	"s-network/backend/pkg/handlers"
@@ -23,46 +25,13 @@ var (
 	sessionKey = []byte("social-network-secret-key")
 )
 
-// WebSocketSupportMiddleware is a special middleware that ensures websocket connections
-// are not interfered with by other middlewares
-func webSocketSupportMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Check if it's a WebSocket upgrade request
-		if isWebSocketRequest(r) {
-			log.Printf("WebSocket connection attempt to: %s", r.URL.Path)
-			// For WebSocket requests, add appropriate headers
-			w.Header().Set("Connection", "Upgrade")
-			w.Header().Set("Upgrade", "websocket")
-			w.Header().Set("Sec-WebSocket-Version", "13")
-
-			// Allow WebSocket connections from any origin for testing
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-		}
-
-		// Call the next handler
-		next.ServeHTTP(w, r)
-	})
-}
-
-// isWebSocketRequest checks if the request is a WebSocket upgrade request
-func isWebSocketRequest(r *http.Request) bool {
-	return strings.ToLower(r.Header.Get("Upgrade")) == "websocket" &&
-		strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade")
-}
-
-// CORS middleware function with proper error handling and WebSocket support
+// CORS middleware function with proper error handling
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Don't modify headers for WebSocket connections to avoid conflicts
-		if isWebSocketRequest(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		// For regular requests, set CORS headers
+		// Always set CORS headers
 		w.Header().Set("Access-Control-Allow-Origin", "http://localhost:3000")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, Connection, Upgrade, Sec-WebSocket-Key, Sec-WebSocket-Version")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 
 		// Handle preflight OPTIONS requests
@@ -80,17 +49,10 @@ func corsMiddleware(next http.Handler) http.Handler {
 type ErrorResponseWriter struct {
 	http.ResponseWriter
 	errorSent bool
-	path      string // Store the request path
 }
 
 // WriteHeader overrides the original method to always send proper JSON error responses
 func (e *ErrorResponseWriter) WriteHeader(statusCode int) {
-	// Don't modify WebSocket responses
-	if strings.HasPrefix(e.path, "/ws/") {
-		e.ResponseWriter.WriteHeader(statusCode)
-		return
-	}
-
 	if statusCode >= 400 && !e.errorSent {
 		e.errorSent = true
 		e.ResponseWriter.Header().Set("Content-Type", "application/json")
@@ -111,16 +73,26 @@ func (e *ErrorResponseWriter) WriteHeader(statusCode int) {
 	}
 }
 
+// Implement http.Hijacker interface for WebSocket support
+func (e *ErrorResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if hijacker, ok := e.ResponseWriter.(http.Hijacker); ok {
+		return hijacker.Hijack()
+	}
+	return nil, nil, fmt.Errorf("underlying ResponseWriter does not implement http.Hijacker")
+}
+
 // Error middleware to ensure all errors are proper JSON responses
 func errorMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Skip JSON error handling for WebSocket endpoints
-		if strings.HasPrefix(r.URL.Path, "/ws/") {
+		// Check if this is a WebSocket upgrade request
+		if websocket.IsWebSocketUpgrade(r) {
+			// Pass WebSocket requests through without wrapping
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		next.ServeHTTP(&ErrorResponseWriter{ResponseWriter: w, path: r.URL.Path}, r)
+		// For regular requests, use our custom error wrapper
+		next.ServeHTTP(&ErrorResponseWriter{ResponseWriter: w}, r)
 	})
 }
 
@@ -168,22 +140,19 @@ func init() {
 
 	// Initialize auth handlers
 	handlers.SetDependencies(db, store)
+
+	// Initialize chat system
+	handlers.InitChat()
 }
 
 func main() {
 	r := mux.NewRouter()
 
 	// Apply middlewares globally - order matters!
-
-	// WebSocket support middleware must be first to properly handle upgrade requests
-	r.Use(webSocketSupportMiddleware)
-
-	// CORS middleware next
+	// CORS middleware first
 	r.Use(corsMiddleware)
-
-	// Error handling middleware
+	// Error handling middleware next
 	r.Use(errorMiddleware)
-
 	// Apply route protection middleware for frontend routes
 	r.Use(middleware.RouteProtectionMiddleware)
 
@@ -196,11 +165,11 @@ func main() {
 	r.HandleFunc("/api/login", handlers.LoginHandler).Methods("POST", "OPTIONS")
 	r.HandleFunc("/api/auth/check", handlers.CheckAuth).Methods("GET", "OPTIONS")
 
-	// WebSocket routes - no method restrictions and exempt from error handling
-	// Create a special WebSocket subrouter
-	wsRouter := r.PathPrefix("/ws").Subrouter()
-	wsRouter.HandleFunc("/chat", handlers.HandleWebSocket)
-	log.Println("WebSocket endpoint registered at /ws/chat")
+	// WebSocket endpoint for chat - moved up in the routes list
+	r.HandleFunc("/api/ws", handlers.HandleWebSocket).Methods("GET", "OPTIONS")
+
+	// Chat messages endpoint
+	r.HandleFunc("/api/chat/messages", handlers.GetChatMessages).Methods("GET", "OPTIONS")
 
 	// Private routes (require authentication)
 	authRouter := r.PathPrefix("/api").Subrouter()
@@ -209,14 +178,30 @@ func main() {
 	authRouter.HandleFunc("/profile/update", handlers.UpdateProfile).Methods("POST", "OPTIONS")
 	authRouter.HandleFunc("/logout", handlers.LogoutHandler).Methods("POST", "OPTIONS")
 
+	// Chat routes
+
+	// Note: WebSocket handler is now registered on the main router, not here
+
+	// Group routes
+	authRouter.HandleFunc("/group", handlers.GetGroups).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/group", handlers.CreateGroup).Methods("POST", "OPTIONS")
+	authRouter.HandleFunc("/group/{id:[0-9]+}", handlers.GetGroup).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/group/{id:[0-9]+}/members", handlers.GetGroupMembers).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/group/{id:[0-9]+}/invite", handlers.InviteToGroup).Methods("POST", "OPTIONS")
+	authRouter.HandleFunc("/group/{id:[0-9]+}/leave", handlers.LeaveGroup).Methods("POST", "OPTIONS")
+	authRouter.HandleFunc("/group/{id:[0-9]+}/available-users", handlers.GetAvailableUsers).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/group/{id:[0-9]+}/requests", handlers.GetGroupRequests).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/group/{id:[0-9]+}/join", handlers.RequestToJoinGroup).Methods("POST", "OPTIONS")
+	authRouter.HandleFunc("/group/{id:[0-9]+}/settings", handlers.UpdateInvitationRequireAdminApproval).Methods("POST", "OPTIONS")
+	authRouter.HandleFunc("/group/{id:[0-9]+}/pending-invitations", handlers.GetGroupPendingAdminInvitations).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/browse/group", handlers.GetAllPublicGroups).Methods("GET", "OPTIONS")
+
+	// Group chat routes
+	authRouter.HandleFunc("/group/{id:[0-9]+}/chat", handlers.HandleGroupChat)
+	authRouter.HandleFunc("/group/{id:[0-9]+}/messages", handlers.GetGroupMessages).Methods("GET", "OPTIONS")
+
 	// 404 Handler for undefined routes
 	r.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Skip JSON errors for WebSocket requests
-		if isWebSocketRequest(r) {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(map[string]string{
@@ -228,7 +213,6 @@ func main() {
 	// Start server
 	port := 8080
 	fmt.Printf("Server running on http://localhost:%d\n", port)
-	fmt.Printf("WebSocket endpoint available at ws://localhost:%d/ws/chat\n", port)
 	if err := http.ListenAndServe(fmt.Sprintf(":%d", port), r); err != nil {
 		log.Fatalf("Failed to start server: %v", err)
 	}

@@ -1,6 +1,9 @@
 package handlers
 
 import (
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -8,288 +11,339 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	_ "github.com/mattn/go-sqlite3"
 )
 
+// User represents a user in the system
+type User struct {
+	ID        int    `json:"id"`
+	Email     string `json:"email"`
+	Password  string `json:"password,omitempty"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+	Nickname  string `json:"nickname"`
+}
+
+// Client represents a connected websocket client
+type Client struct {
+	ID     int
+	Name   string
+	Conn   *websocket.Conn
+	Send   chan []byte
+	UserID int
+}
+
+// ChatMessage represents a message received from a client
+type ChatMessage struct {
+	Content string `json:"content"`
+}
+
+// Message represents a chat message with all metadata
+type Message struct {
+	Content   string    `json:"content"`
+	Sender    string    `json:"sender"`
+	SenderID  int       `json:"sender_id"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// Global variables
 var (
+	// WebSocket related globals
+	clients        = make(map[*Client]bool)
+	broadcast      = make(chan Message)
+	messageHistory = []Message{}
+	mu             sync.Mutex
+
 	upgrader = websocket.Upgrader{
 		ReadBufferSize:  1024,
 		WriteBufferSize: 1024,
 		CheckOrigin: func(r *http.Request) bool {
+			// Allow all origins for development
 			return true
 		},
 	}
-
-	// Track all active connections with user information
-	clients            = make(map[*websocket.Conn]*Client)
-	clientsMutex       = sync.RWMutex{}
-	broadcast          = make(chan BroadcastMessage, 100)
-	broadcasterRunning = false
-	broadcasterMutex   = sync.Mutex{}
-
-	// Track chat participants
-	chatParticipants = make(map[int64]map[*websocket.Conn]bool)
-	chatMutex        = sync.RWMutex{}
 )
 
-type Client struct {
-	Conn     *websocket.Conn
-	UserID   int64
-	Username string
-	ChatID   int64
-	mu       sync.Mutex
+// ErrorResponseWriter for JSON errors
+type ErrorResponseWriter struct {
+	http.ResponseWriter
+	errorSent bool
 }
 
-type Message struct {
-	ID        string      `json:"id,omitempty"`
-	Type      string      `json:"type"`
-	Message   string      `json:"message,omitempty"`
-	Data      interface{} `json:"data,omitempty"`
-	Sender    string      `json:"sender,omitempty"`
-	SenderID  int64       `json:"senderId,omitempty"`
-	ChatID    int64       `json:"chatId,omitempty"`
-	Timestamp time.Time   `json:"time"`
+// RouteProtectionMiddleware for frontend routes
+func RouteProtectionMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+	})
 }
 
-type BroadcastMessage struct {
-	Message  *Message
-	ChatID   int64
-	SkipConn *websocket.Conn
+// Initialize chat broadcaster
+func InitChat() {
+	go broadcaster()
 }
 
-func init() {
-	// Start the broadcaster when the package initializes
-	startBroadcaster()
+// Broadcaster routine
+func broadcaster() {
+	for {
+		// Wait for a message to broadcast
+		msg := <-broadcast
+
+		// Add message to history
+		mu.Lock()
+		messageHistory = append(messageHistory, msg)
+		// Keep only the last 100 messages
+		if len(messageHistory) > 100 {
+			messageHistory = messageHistory[len(messageHistory)-100:]
+		}
+		mu.Unlock()
+
+		// Marshal the message
+		data, err := json.Marshal(msg)
+		if err != nil {
+			log.Printf("Error marshaling message: %v", err)
+			continue
+		}
+
+		// Send message to all clients
+		mu.Lock()
+		for client := range clients {
+			select {
+			case client.Send <- data:
+				// Message sent successfully
+			default:
+				// Client is probably dead, remove it
+				close(client.Send)
+				delete(clients, client)
+			}
+		}
+		mu.Unlock()
+	}
+}
+
+// WriteMessages sends messages to the client
+func writeMessages(client *Client) {
+	defer func() {
+		client.Conn.Close()
+	}()
+
+	for {
+		message, ok := <-client.Send
+		if !ok {
+			// Channel closed
+			client.Conn.WriteMessage(websocket.CloseMessage, []byte{})
+			return
+		}
+
+		// Write the message to the WebSocket
+		err := client.Conn.WriteMessage(websocket.TextMessage, message)
+		if err != nil {
+			log.Printf("Error writing message: %v", err)
+			return
+		}
+	}
+}
+
+// ReadMessages reads messages from the client
+func readMessages(client *Client) {
+	defer func() {
+		// Clean up when the client disconnects
+		mu.Lock()
+		delete(clients, client)
+		mu.Unlock()
+		client.Conn.Close()
+
+		// Broadcast that the user has left
+		systemMsg := Message{
+			Content:   fmt.Sprintf("%s has left the chat", client.Name),
+			Sender:    "System",
+			SenderID:  0,
+			Timestamp: time.Now(),
+		}
+		broadcast <- systemMsg
+	}()
+
+	for {
+		// Read message from WebSocket
+		_, data, err := client.Conn.ReadMessage()
+		if err != nil {
+			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
+				log.Printf("Unexpected close error: %v", err)
+			}
+			break
+		}
+
+		// Parse the incoming message
+		var incomingMsg ChatMessage
+		if err := json.Unmarshal(data, &incomingMsg); err != nil {
+			log.Printf("Error unmarshaling message: %v", err)
+			continue
+		}
+
+		// Create a new message with sender info
+		msg := Message{
+			Content:   incomingMsg.Content,
+			Sender:    client.Name,
+			SenderID:  client.UserID,
+			Timestamp: time.Now(),
+		}
+
+		// Broadcast the message
+		broadcast <- msg
+	}
 }
 
 // HandleWebSocket handles WebSocket connections
 func HandleWebSocket(w http.ResponseWriter, r *http.Request) {
-	// Get session from request
+	// Get session and check authentication
 	session, err := store.Get(r, "session")
 	if err != nil {
+		log.Printf("Session error: %v", err)
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	// Get session ID
+	// Get session ID from cookie
 	sessionID, ok := session.Values["session_id"].(string)
+	if !ok {
+		log.Printf("No session_id in session")
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	// Verify session in database
+	dbSession, err := db.GetSession(sessionID)
+	if err != nil {
+		log.Printf("Invalid session: %v", err)
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	// Get user ID and name
+	userID := dbSession["user_id"].(int)
+
+	// Get user info
+	user, err := db.GetUserById(userID)
+	if err != nil {
+		log.Printf("Error getting user info: %v", err)
+		http.Error(w, "User not found", http.StatusNotFound)
+		return
+	}
+
+	// Use first name as sender name, fallback to nickname or email
+	senderName := user["first_name"].(string)
+	if senderName == "" {
+		if nickname, ok := user["nickname"].(string); ok && nickname != "" {
+			senderName = nickname
+		} else {
+			senderName = user["email"].(string)
+		}
+	}
+
+	log.Printf("WebSocket connection attempt by user %d (%s)", userID, senderName)
+
+	// Upgrade HTTP connection to WebSocket
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		log.Printf("WebSocket upgrade error: %v", err)
+		return
+	}
+
+	log.Printf("WebSocket connection established for user %d (%s)", userID, senderName)
+
+	// Create a new client
+	client := &Client{
+		ID:     len(clients) + 1,
+		Name:   senderName,
+		Conn:   conn,
+		Send:   make(chan []byte, 256),
+		UserID: userID,
+	}
+
+	// Register client
+	mu.Lock()
+	clients[client] = true
+	mu.Unlock()
+
+	// Send welcome message
+	systemMsg := Message{
+		Content:   fmt.Sprintf("%s has joined the chat", senderName),
+		Sender:    "System",
+		SenderID:  0,
+		Timestamp: time.Now(),
+	}
+	broadcast <- systemMsg
+
+	// Send message history
+	mu.Lock()
+	for _, msg := range messageHistory {
+		data, err := json.Marshal(msg)
+		if err != nil {
+			continue
+		}
+		client.Send <- data
+	}
+	mu.Unlock()
+
+	// Start client handlers
+	go writeMessages(client)
+	go readMessages(client)
+}
+
+// GetChatMessages returns chat history
+func GetChatMessages(w http.ResponseWriter, r *http.Request) {
+	// Check authentication
+	session, err := store.Get(r, "session")
+	if err != nil {
+		log.Printf("Session error: %v", err)
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	// Check if user is authenticated
+	_, ok := session.Values["user_id"].(int)
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
-	// Get session from database
-	dbSession, err := db.GetSession(sessionID)
-	if err != nil {
-		http.Error(w, "Session invalid", http.StatusUnauthorized)
-		return
-	}
+	// Return message history
+	mu.Lock()
+	defer mu.Unlock()
 
-	// Get user info
-	userID := dbSession["user_id"].(int)
-	user, err := db.GetUserById(userID)
-	if err != nil {
-		http.Error(w, "User not found", http.StatusUnauthorized)
-		return
-	}
-
-	// Upgrade connection
-	conn, err := upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		log.Printf("Error upgrading to WebSocket: %v", err)
-		return
-	}
-
-	// Get or create public chat
-	publicChatID, err := db.GetPublicChat()
-	if err != nil {
-		log.Printf("Error getting public chat: %v", err)
-		conn.Close()
-		return
-	}
-
-	// Create client
-	username := user["first_name"].(string) + " " + user["last_name"].(string)
-	if nickname, ok := user["nickname"].(string); ok && nickname != "" {
-		username = nickname
-	}
-
-	client := &Client{
-		Conn:     conn,
-		UserID:   int64(userID),
-		Username: username,
-		ChatID:   publicChatID,
-	}
-
-	// Add client to public chat
-	chatMutex.Lock()
-	if chatParticipants[publicChatID] == nil {
-		chatParticipants[publicChatID] = make(map[*websocket.Conn]bool)
-	}
-	chatParticipants[publicChatID][conn] = true
-	chatMutex.Unlock()
-
-	// Add to global clients
-	clientsMutex.Lock()
-	clients[conn] = client
-	clientsMutex.Unlock()
-
-	// Add user to chat participants in database
-	err = db.AddChatParticipant(publicChatID, int64(userID))
-	if err != nil {
-		log.Printf("Error adding chat participant: %v", err)
-	}
-
-	// Send welcome message
-	welcomeMsg := Message{
-		Type:      "welcome",
-		Message:   "Welcome to the public chat!",
-		ChatID:    publicChatID,
-		Timestamp: time.Now(),
-	}
-	client.mu.Lock()
-	err = conn.WriteJSON(welcomeMsg)
-	client.mu.Unlock()
-	if err != nil {
-		log.Printf("Error sending welcome message: %v", err)
-	}
-
-	// Notify others
-	joinMsg := Message{
-		Type:      "join",
-		Message:   username + " has joined the chat",
-		ChatID:    publicChatID,
-		Sender:    username,
-		SenderID:  int64(userID),
-		Timestamp: time.Now(),
-	}
-	broadcast <- BroadcastMessage{
-		Message:  &joinMsg,
-		ChatID:   publicChatID,
-		SkipConn: conn,
-	}
-
-	// Load recent messages
-	messages, err := db.GetChatMessages(publicChatID, 50, 0)
-	if err == nil {
-		historyMsg := Message{
-			Type:      "history",
-			Data:      messages,
-			ChatID:    publicChatID,
-			Timestamp: time.Now(),
-		}
-		client.mu.Lock()
-		err = conn.WriteJSON(historyMsg)
-		client.mu.Unlock()
-		if err != nil {
-			log.Printf("Error sending chat history: %v", err)
-		}
-	} else {
-		log.Printf("Error loading chat history: %v", err)
-	}
-
-	// Cleanup on disconnect
-	defer func() {
-		chatMutex.Lock()
-		delete(chatParticipants[client.ChatID], conn)
-		chatMutex.Unlock()
-
-		clientsMutex.Lock()
-		delete(clients, conn)
-		clientsMutex.Unlock()
-
-		conn.Close()
-
-		// Notify others of departure
-		leaveMsg := Message{
-			Type:      "leave",
-			Message:   client.Username + " has left the chat",
-			ChatID:    client.ChatID,
-			Timestamp: time.Now(),
-		}
-		broadcast <- BroadcastMessage{
-			Message: &leaveMsg,
-			ChatID:  client.ChatID,
-		}
-	}()
-
-	// Message handler
-	for {
-		var msg Message
-		err := conn.ReadJSON(&msg)
-		if err != nil {
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseNormalClosure) {
-				log.Printf("Error: %v", err)
-			}
-			break
-		}
-
-		msg.Sender = client.Username
-		msg.SenderID = client.UserID
-		msg.ChatID = client.ChatID
-		msg.Timestamp = time.Now()
-
-		switch msg.Type {
-		case "message":
-			// Save message to database
-			messageID, err := db.SaveChatMessage(client.ChatID, client.UserID, msg.Message)
-			if err != nil {
-				log.Printf("Error saving message: %v", err)
-				continue
-			}
-			msg.ID = fmt.Sprintf("%d", messageID)
-
-			// Broadcast message
-			broadcast <- BroadcastMessage{
-				Message: &msg,
-				ChatID:  client.ChatID,
-			}
-
-		case "typing":
-			// Broadcast typing status
-			broadcast <- BroadcastMessage{
-				Message:  &msg,
-				ChatID:   client.ChatID,
-				SkipConn: conn,
-			}
-
-		case "heartbeat":
-			// Send heartbeat response
-			client.mu.Lock()
-			err = conn.WriteJSON(Message{
-				Type:      "heartbeat",
-				Timestamp: time.Now(),
-			})
-			client.mu.Unlock()
-			if err != nil {
-				log.Printf("Error sending heartbeat response: %v", err)
-			}
-		}
-	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(messageHistory)
 }
 
-// startBroadcaster starts the message broadcasting goroutine
-func startBroadcaster() {
-	broadcasterMutex.Lock()
-	defer broadcasterMutex.Unlock()
-
-	if !broadcasterRunning {
-		broadcasterRunning = true
-		go broadcaster()
-	}
+// NotFoundHandler handles 404 errors
+func NotFoundHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusNotFound)
+	json.NewEncoder(w).Encode(map[string]string{
+		"error":   "Not Found",
+		"message": "The requested endpoint does not exist",
+	})
 }
 
-// broadcaster handles broadcasting messages to chat participants
-func broadcaster() {
-	for {
-		msg := <-broadcast
-		chatMutex.RLock()
-		participants := chatParticipants[msg.ChatID]
-		chatMutex.RUnlock()
+// GetUserByID retrieves a user by their ID
+func GetUserByID(id int) (*User, error) {
+	user := &User{}
 
-		for conn := range participants {
-			if conn != msg.SkipConn {
-				conn.WriteJSON(msg.Message)
-			}
+	query := `SELECT id, email, password, first_name, last_name, nickname FROM users WHERE id = ?`
+	err := db.QueryRow(query, id).Scan(
+		&user.ID,
+		&user.Email,
+		&user.Password,
+		&user.FirstName,
+		&user.LastName,
+		&user.Nickname,
+	)
+
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errors.New("user not found")
 		}
+		return nil, err
 	}
+
+	return user, nil
 }

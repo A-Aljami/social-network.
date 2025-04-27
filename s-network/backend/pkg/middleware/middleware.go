@@ -13,7 +13,7 @@ var protectedPaths = []string{
 	"/dashboard",
 	"/profile",
 	"/posts",
-	"/groups",
+	"/group",
 	"/chats",
 }
 
@@ -49,13 +49,13 @@ func RouteProtectionMiddleware(next http.Handler) http.Handler {
 
 		// Create a request to the auth check endpoint
 		client := &http.Client{}
-		
+
 		// Get backend URL from environment variable or use default
 		backendURL := os.Getenv("BACKEND_URL")
 		if backendURL == "" {
 			backendURL = "http://localhost:8080" // Default backend URL
 		}
-		
+
 		req, err := http.NewRequest("GET", backendURL+"/api/auth/check", nil)
 		if err != nil {
 			log.Printf("Error creating auth check request: %v", err)
@@ -90,15 +90,15 @@ func RouteProtectionMiddleware(next http.Handler) http.Handler {
 // redirectToLogin redirects the user to the login page
 func redirectToLogin(w http.ResponseWriter, r *http.Request) {
 	redirectURL := "/login"
-	
+
 	// Add the original path as a redirect parameter
 	if r.URL.Path != "/" && r.URL.Path != "/login" {
 		redirectURL += "?redirect=" + r.URL.Path
 	}
-	
+
 	// Set content type for JSON response, as we're mimicking API behavior
 	w.Header().Set("Content-Type", "application/json")
-	
+
 	// Send JSON response for API calls
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -110,7 +110,7 @@ func redirectToLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	
+
 	// For web pages, redirect to login
 	http.Redirect(w, r, redirectURL, http.StatusFound)
-} 
+}

@@ -3,12 +3,14 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { Bell } from "lucide-react";
 
 export default function Navbar() {
   const router = useRouter();
   const pathname = usePathname();
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [invitationCount, setInvitationCount] = useState(0);
 
   useEffect(() => {
     // Check authentication status
@@ -27,6 +29,11 @@ export default function Navbar() {
         if (response.ok) {
           const data = await response.json();
           setIsLoggedIn(data.authenticated === true);
+          
+          // If logged in, check for invitations
+          if (data.authenticated === true) {
+            fetchInvitations();
+          }
         } else {
           setIsLoggedIn(false);
         }
@@ -40,6 +47,24 @@ export default function Navbar() {
 
     checkAuth();
   }, [pathname]);
+
+  const fetchInvitations = async () => {
+    try {
+      const backendUrl =
+        process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      
+      const response = await fetch(`${backendUrl}/api/user/invitations`, {
+        credentials: "include",
+      });
+      
+      if (response.ok) {
+        const data = await response.json();
+        setInvitationCount(data.length);
+      }
+    } catch (error) {
+      console.error("Error fetching invitations:", error);
+    }
+  };
 
   const handleLogout = async () => {
     try {
@@ -146,6 +171,24 @@ export default function Navbar() {
                   }`}
                 >
                   Group
+                </Link>
+                <Link
+                  href="/invitations"
+                  className={`px-3 py-2 mx-2 rounded-md text-sm font-medium relative ${
+                    pathname === "/invitations"
+                      ? "bg-indigo-100 text-indigo-700"
+                      : "text-gray-700 hover:bg-gray-100"
+                  }`}
+                >
+                  <div className="flex items-center">
+                    <Bell className="h-5 w-5 mr-1" />
+                    Invitations
+                    {invitationCount > 0 && (
+                      <span className="absolute -top-1 -right-1 bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center">
+                        {invitationCount}
+                      </span>
+                    )}
+                  </div>
                 </Link>
                 <Link
                   href="/profile"

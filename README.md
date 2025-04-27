@@ -11,12 +11,13 @@
     - [x] emojes
 - [ ] group
     - [x] fronted group how to be but still not done
-    - [ ] section for the rquest group
-    - [ ] creat and invit groub
+    - [x] section for the rquest group
+    - [x] creat and invit groub
     - [ ] change the group name (notNow)
-    - [ ] admin groub can  accept or refuse the request.
-    - [ ] requset section should show the first user
-    - [ ] admin can  kick and select (feacturs) 
+    - [x] admin groub can  accept or refuse the request.
+    - [x] requset section should show the first user
+    - [ ] admin can  kick and select (feacturs)
+    - [x] Emojis 
     - [ ] post    
     - [ ] Event
         - Title
@@ -25,7 +26,7 @@
         - 2 Options (at least): Going  Not going
 
 - [ ] Notifications 
-    - [] for msg user and group 
-    - [] request chat and group
+    - [ ] for msg user and group (soon) 
+    - [ ] request chat and group (soon) 
 if Done :
 `- [] lol`

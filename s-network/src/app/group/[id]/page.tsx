@@ -1,117 +1,1080 @@
 "use client";
-import React, { useState } from 'react';
-import Link from 'next/link';
+
+import React, { useState, useEffect, useRef } from "react";
+import { useRouter, useParams } from "next/navigation";
+import { UserPlus, Users, LogOut, Loader2, User, Send, MessageSquare, Calendar, FileText, Smile } from "lucide-react";
+import Link from "next/link";
+import dynamic from 'next/dynamic';
 
 interface Group {
-    id: string;
-    name: string;
-    description: string;
-    memberCount: number;
+  id: number;
+  title: string;
+  description: string;
+  creator_id: number;
+  created_at: string;
+  member_count: number;
 }
 
-export default function GroupPage({ params }: { params: { id: string } }) {
-    const [group, setGroup] = useState<Group>({
-        id: params.id,
-        name: "Technology Enthusiasts",
-        description: "A group for discussing latest tech trends",
-        memberCount: 156
-    });
+interface GroupMember {
+  id: number;
+  group_id: number;
+  user_id: number;
+  is_admin: boolean;
+  joined_at: string;
+  username: string;
+  role: string; // "creator", "admin", or "member"
+  first_name: string;
+  last_name: string;
+}
 
-    const [activeTab, setActiveTab] = useState('posts');
+interface User {
+  id: number;
+  email: string;
+  first_name: string;
+  last_name: string;
+  nickname?: string;
+}
 
-    const handleLeaveGroup = () => {
-        // TODO: Implement leave group functionality
-        console.log('Leaving group:', group.id);
-    };
+interface ChatMessage {
+  id: number;
+  content: string;
+  sender_id: number;
+  username: string;
+  timestamp: string;
+  type?: string; // Added type for system messages
+}
 
-    const renderContent = () => {
-        switch (activeTab) {
-            case 'posts':
-                return <div className="p-4">Group Posts Content</div>;
-            case 'events':
-                return <div className="p-4">Group Events Content</div>;
-            case 'chat':
-                return <div className="p-4">Group Chat Content</div>;
-            default:
-                return <div className="p-4">Group Posts Content</div>;
+interface GroupJoinRequest {
+  id: number;
+  group_id: number;
+  user_id: number;
+  requested_at: string;
+  status: string;
+  username: string;
+  first_name: string;
+  last_name: string;
+  group_name?: string;
+}
+
+
+
+// Define available tabs
+type TabType = 'details' | 'chat' | 'posts' | 'events' | 'requests' | 'invitations';
+
+// Dynamically import the emoji picker to avoid SSR issues
+const EmojiPicker = dynamic(() => import('emoji-picker-react'), {
+  ssr: false,
+  loading: () => <div className="h-8 w-8 animate-pulse bg-gray-100 rounded-full" />
+});
+
+export default function GroupDetails() {
+  const router = useRouter();
+  const params = useParams();
+  const groupId = params.id;
+  const [activeTab, setActiveTab] = useState<TabType>('details');
+  const [group, setGroup] = useState<Group | null>(null);
+  const [members, setMembers] = useState<GroupMember[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [isMember, setIsMember] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [showInviteModal, setShowInviteModal] = useState(false);
+  const [availableUsers, setAvailableUsers] = useState<User[]>([]);
+  const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [inviteSuccess, setInviteSuccess] = useState<string | null>(null);
+  const [joinRequests, setJoinRequests] = useState<GroupJoinRequest[]>([]);
+  const [pendingInvitations, setPendingInvitations] = useState<any[]>([]);
+  const [isLoadingRequests, setIsLoadingRequests] = useState(false);
+  const [isLoadingInvitations, setIsLoadingInvitations] = useState(false);
+  const [requestActionLoading, setRequestActionLoading] = useState<number | null>(null);
+  const [invitationActionLoading, setInvitationActionLoading] = useState<number | null>(null);
+  const [creatorUsername, setCreatorUsername] = useState<string>("");
+
+  // Chat state
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [newMessage, setNewMessage] = useState('');
+  const [wsRef, setWsRef] = useState<WebSocket | null>(null);
+  const [isLoadingChat, setIsLoadingChat] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [userId, setUserId] = useState<number | null>(null); // Added userId state
+
+  const fetchGroupMembers = async () => {
+    try {
+      const response = await fetch(`http://localhost:8080/api/group/${groupId}/members`, {
+        credentials: "include",
+      });
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! Status: ${response.status}`);
+      }
+      
+      const data = await response.json();
+      setMembers(data);
+    } catch (err) {
+      console.error("Failed to fetch group members:", err);
+      setError("Failed to load group members.");
+    }
+  };
+
+  const fetchJoinRequests = async () => {
+    try {
+      setIsLoadingRequests(true);
+      const response = await fetch(`http://localhost:8080/api/group/${groupId}/requests`, {
+        credentials: "include",
+      });
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! Status: ${response.status}`);
+      }
+      
+      const data = await response.json();
+      setJoinRequests(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error("Failed to fetch join requests:", err);
+      setError("Failed to load join requests.");
+    } finally {
+      setIsLoadingRequests(false);
+    }
+  };
+
+  const fetchPendingInvitations = async () => {
+    try {
+      setIsLoadingInvitations(true);
+      const response = await fetch(`http://localhost:8080/api/group/${groupId}/pending-invitations`, {
+        credentials: "include",
+      });
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! Status: ${response.status}`);
+      }
+      
+      const data = await response.json();
+      setPendingInvitations(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error("Failed to fetch pending invitations:", err);
+      setError("Failed to load pending invitations.");
+    } finally {
+      setIsLoadingInvitations(false);
+    }
+  };
+
+  useEffect(() => {
+    const fetchGroupDetails = async () => {
+      try {
+        const response = await fetch(`http://localhost:8080/api/group/${groupId}`, {
+          credentials: "include",
+        });
+        
+        if (!response.ok) {
+          if (response.status === 404) {
+            router.push("/group");
+            return;
+          }
+          throw new Error(`HTTP error! Status: ${response.status}`);
         }
+        
+        const data = await response.json();
+        setGroup(data.group);
+        setCreatorUsername(data.creator_username || "Unknown");
+        setIsMember(data.is_member);
+        setIsAdmin(data.is_admin);
+        setUserId(data.user_id); // Set userId
+        
+        // If user is a member, fetch members
+        if (data.is_member) {
+          fetchGroupMembers();
+        }
+        
+        // If user is an admin, fetch join requests and pending invitations
+        if (data.is_admin) {
+          fetchJoinRequests();
+          fetchPendingInvitations();
+        }
+        
+        setIsLoading(false);
+      } catch (err) {
+        console.error("Failed to fetch group details:", err);
+        setError("Failed to load group details. Please try again later.");
+        setIsLoading(false);
+      }
     };
 
+    fetchGroupDetails();
+  }, [groupId, router]);
+
+  // Setup WebSocket for chat
+  useEffect(() => {
+    if (activeTab === 'chat' && isMember && groupId) {
+      // Load previous messages
+      fetchChatMessages();
+      
+      // Connect to WebSocket for group chat
+      const ws = new WebSocket(`ws://localhost:8080/api/group/${groupId}/chat`);
+      
+      ws.onopen = () => {
+        console.log('Group chat WebSocket connected');
+        setWsRef(ws);
+      };
+      
+      ws.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data);
+          if (message.type === 'chat' || message.type === 'system') {
+            setMessages(prevMessages => [...prevMessages, message]);
+            // Scroll to bottom
+            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+          }
+        } catch (err) {
+          console.error('Error parsing message:', err);
+        }
+      };
+      
+      ws.onerror = (error) => {
+        console.error('WebSocket error:', error);
+        setError('Chat connection error. Please try refreshing the page.');
+      };
+      
+      ws.onclose = () => {
+        console.log('Group chat WebSocket closed');
+        setWsRef(null);
+      };
+      
+      // Cleanup on unmount or tab change
+      return () => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.close();
+        }
+      };
+    }
+  }, [activeTab, isMember, groupId]);
+
+  const fetchChatMessages = async () => {
+    try {
+      setIsLoadingChat(true);
+      const response = await fetch(`http://localhost:8080/api/group/${groupId}/messages`, {
+        credentials: 'include',
+      });
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! Status: ${response.status}`);
+      }
+      
+      const data = await response.json();
+      setMessages(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error('Failed to fetch chat messages:', err);
+      setError('Failed to load chat history. Please try refreshing the page.');
+    } finally {
+      setIsLoadingChat(false);
+    }
+  };
+
+  const sendMessage = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    
+    if (!wsRef || wsRef.readyState !== WebSocket.OPEN || !newMessage.trim()) {
+      return;
+    }
+    
+    const messageData = {
+      type: 'chat',
+      content: newMessage,
+      group_id: Number(groupId)
+    };
+    
+    try {
+      wsRef.send(JSON.stringify(messageData));
+      setNewMessage('');
+    } catch (err) {
+      console.error('Error sending message:', err);
+      setError('Failed to send message. Please try refreshing the page.');
+    }
+  };
+
+  const fetchAvailableUsers = async () => {
+    try {
+      // Use our new endpoint to fetch available users
+      const response = await fetch(`http://localhost:8080/api/group/${groupId}/available-users`, {
+        credentials: "include",
+      });
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! Status: ${response.status}`);
+      }
+      
+      const data = await response.json();
+      setAvailableUsers(data);
+    } catch (err) {
+      console.error("Failed to fetch available users:", err);
+      setError("Failed to load available users to invite.");
+    }
+  };
+
+  const handleInviteUser = async () => {
+    if (!selectedUserId) {
+      setError("Please select a user to invite");
+      return;
+    }
+    
+    setInviteLoading(true);
+    setError(null);
+    setInviteSuccess(null);
+    
+    try {
+      const response = await fetch(`http://localhost:8080/api/group/${groupId}/invite`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        credentials: "include",
+        body: JSON.stringify({ user_id: selectedUserId }),
+      });
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! Status: ${response.status}`);
+      }
+      
+      const data = await response.json();
+      setInviteSuccess("User has been invited to the group");
+      setSelectedUserId(null);
+      setShowInviteModal(false);
+      
+      // Refresh the member list after a short delay
+      setTimeout(() => {
+        setInviteSuccess(null);
+      }, 3000);
+    } catch (err) {
+      console.error("Failed to invite user:", err);
+      setError("Failed to invite user. Please try again.");
+    } finally {
+      setInviteLoading(false);
+    }
+  };
+
+  const handleLeaveGroup = async () => {
+    if (!confirm("Are you sure you want to leave this group?")) {
+      return;
+    }
+    
+    try {
+      setIsLoading(true);
+      const response = await fetch(`http://localhost:8080/api/group/${groupId}/leave`, {
+        method: "POST",
+        credentials: "include",
+      });
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! Status: ${response.status}`);
+      }
+      
+      // Redirect to groups page
+      router.push("/group");
+    } catch (err) {
+      console.error("Failed to leave group:", err);
+      setError("Failed to leave group. Please try again.");
+      setIsLoading(false);
+    }
+  };
+
+  const handleJoinRequest = async (requestId: number, status: 'accept' | 'decline') => {
+    try {
+      setRequestActionLoading(requestId);
+      setError(null);
+      
+      const response = await fetch(`http://localhost:8080/api/group-requests/${requestId}/${status}`, {
+        method: "POST",
+        credentials: "include",
+      });
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! Status: ${response.status}`);
+      }
+      
+      // Update the join requests list
+      fetchJoinRequests();
+      // If accepting a user, also refresh members list
+      if (status === 'accept') {
+        fetchGroupMembers();
+      }
+      
+    } catch (err) {
+      console.error(`Failed to ${status} join request:`, err);
+      setError(`Failed to ${status} the join request. Please try again.`);
+    } finally {
+      setRequestActionLoading(null);
+    }
+  };
+
+  const handleInvitationResponse = async (invitationId: number, decision: 'approve' | 'decline') => {
+    try {
+      setInvitationActionLoading(invitationId);
+      setError(null);
+      
+      const response = await fetch(`http://localhost:8080/api/group-invitations/${invitationId}/${decision}`, {
+        method: "POST",
+        credentials: "include",
+      });
+      
+      if (!response.ok) {
+        throw new Error(`HTTP error! Status: ${response.status}`);
+      }
+      
+      // Update the pending invitations list
+      fetchPendingInvitations();
+      
+    } catch (err) {
+      console.error(`Failed to ${decision} invitation:`, err);
+      setError(`Failed to ${decision} the invitation. Please try again.`);
+    } finally {
+      setInvitationActionLoading(null);
+    }
+  };
+
+  if (isLoading) {
     return (
-        <div className="min-h-screen bg-gray-50">
+      <div className="min-h-screen flex items-center justify-center">
+        <Loader2 className="h-8 w-8 animate-spin text-gray-500" />
+      </div>
+    );
+  }
+
+  if (!group) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="text-center">
+          <h2 className="text-2xl font-bold text-gray-800 mb-4">Group not found</h2>
+          <Link 
+            href="/group" 
+            className="inline-flex items-center px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700"
+          >
+            Back to Groups
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 pb-12">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
                 {/* Group Header */}
                 <div className="bg-white rounded-lg shadow-sm p-6 mb-8">
-                    <div className="flex justify-between items-start mb-6">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center">
+            <div className="mb-4 md:mb-0">
+              <div className="flex items-center">
+                <div className="w-16 h-16 bg-indigo-100 rounded-full flex items-center justify-center text-indigo-600 font-semibold text-2xl mr-4">
+                  {group.title.charAt(0)}
+                </div>
+                <div>
+                  <h1 className="text-3xl font-bold text-gray-900">{group.title}</h1>
+                  <p className="text-gray-500 mt-1">
+                    {group.member_count} {group.member_count === 1 ? "member" : "members"} 
+                    • Created by <span className="font-medium">{creatorUsername}</span>
+                  </p>
+                </div>
+              </div>
+            </div>
+            
+            <div className="flex flex-wrap gap-3">
+              {isMember && (
+                <button
+                  onClick={() => {
+                    setShowInviteModal(true);
+                    fetchAvailableUsers();
+                  }}
+                  className="inline-flex items-center px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700"
+                >
+                  <UserPlus className="h-5 w-5 mr-2" />
+                  Invite Members
+                </button>
+              )}
+              
+              {isMember && (
+                <button
+                  onClick={handleLeaveGroup}
+                  className="inline-flex items-center px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-md hover:bg-gray-50"
+                >
+                  <LogOut className="h-5 w-5 mr-2" />
+                  Leave Group
+                </button>
+              )}
+              
                         <Link
                             href="/group"
-                            className="px-4 py-2 text-gray-600 hover:text-gray-900 flex items-center gap-2 rounded-lg hover:bg-gray-50 transition-colors duration-200"
+                className="inline-flex items-center px-4 py-2 bg-gray-200 text-gray-800 rounded-md hover:bg-gray-300"
                         >
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
-                            </svg>
                             Back to Groups
                         </Link>
-                        <button 
-                            onClick={handleLeaveGroup}
-                            className="px-4 py-2 text-red-600 hover:text-white hover:bg-red-600 rounded-lg border border-red-600 transition-colors duration-200"
-                        >
-                            Leave Group
-                        </button>
+            </div>
+          </div>
+          
+          {group.description && (
+            <div className="mt-6 border-t pt-6">
+              <h3 className="text-lg font-medium text-gray-900 mb-2">About this group</h3>
+              <p className="text-gray-600">{group.description}</p>
+            </div>
+          )}
+        </div>
+        
+        {error && (
+          <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative mb-6">
+            {error}
+          </div>
+        )}
+        
+        {inviteSuccess && (
+          <div className="bg-green-100 border border-green-400 text-green-700 px-4 py-3 rounded relative mb-6">
+            {inviteSuccess}
+          </div>
+        )}
+
+        {/* Non-member message */}
+        {!isMember && (
+          <div className="bg-yellow-50 border border-yellow-100 rounded-lg p-6 text-center">
+            <h2 className="text-xl font-semibold text-yellow-800 mb-2">You are not a member of this group</h2>
+            <p className="text-yellow-700 mb-4">You need to be invited by an admin to join this group.</p>
+          </div>
+        )}
+        
+        {/* Navigation Tabs */}
+        {isMember && (
+          <div className="bg-white rounded-lg shadow-sm mb-6">
+            <div className="border-b">
+              <nav className="flex">
+                <button
+                  onClick={() => setActiveTab('details')}
+                  className={`px-6 py-4 text-sm font-medium ${
+                    activeTab === 'details'
+                      ? 'border-b-2 border-indigo-500 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  }`}
+                >
+                  <Users className="h-5 w-5 mr-2 inline-block" />
+                  Members
+                </button>
+                
+                {isAdmin && (
+                  <button
+                    onClick={() => {
+                      setActiveTab('requests');
+                      fetchJoinRequests();
+                    }}
+                    className={`px-6 py-4 text-sm font-medium ${
+                      activeTab === 'requests'
+                        ? 'border-b-2 border-indigo-500 text-indigo-600'
+                        : 'text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                    }`}
+                  >
+                    <UserPlus className="h-5 w-5 mr-2 inline-block" />
+                    Requests
+                    {joinRequests.length > 0 && (
+                      <span className="ml-2 bg-indigo-100 text-indigo-800 text-xs font-semibold px-2 py-0.5 rounded-full">
+                        {joinRequests.length}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                {isAdmin && (
+                  <button
+                    onClick={() => {
+                      setActiveTab('invitations');
+                      fetchPendingInvitations();
+                    }}
+                    className={`px-6 py-4 text-sm font-medium ${
+                      activeTab === 'invitations'
+                        ? 'border-b-2 border-indigo-500 text-indigo-600'
+                        : 'text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                    }`}
+                  >
+                    <UserPlus className="h-5 w-5 mr-2 inline-block" />
+                    Pending Invitations
+                    {pendingInvitations.length > 0 && (
+                      <span className="ml-2 bg-indigo-100 text-indigo-800 text-xs font-semibold px-2 py-0.5 rounded-full">
+                        {pendingInvitations.length}
+                      </span>
+                    )}
+                  </button>
+                )}
+                
+                <button
+                  onClick={() => setActiveTab('chat')}
+                  className={`px-6 py-4 text-sm font-medium ${
+                    activeTab === 'chat'
+                      ? 'border-b-2 border-indigo-500 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  }`}
+                >
+                  <MessageSquare className="h-5 w-5 mr-2 inline-block" />
+                  Public Chat
+                </button>
+                
+                <button
+                  onClick={() => setActiveTab('posts')}
+                  className={`px-6 py-4 text-sm font-medium ${
+                    activeTab === 'posts'
+                      ? 'border-b-2 border-indigo-500 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  }`}
+                >
+                  <FileText className="h-5 w-5 mr-2 inline-block" />
+                  Posts
+                </button>
+                
+                <button 
+                  onClick={() => setActiveTab('events')}
+                  className={`px-6 py-4 text-sm font-medium ${
+                    activeTab === 'events'
+                      ? 'border-b-2 border-indigo-500 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  }`}
+                >
+                  <Calendar className="h-5 w-5 mr-2 inline-block" />
+                  Events
+                </button>
+              </nav>
+            </div>
+          </div>
+        )}
+        
+        {/* Tab Content */}
+        {isMember && (
+          <div className="bg-white rounded-lg shadow-sm p-6">
+            {/* Members Tab */}
+            {activeTab === 'details' && (
+              <div>
+                <div className="flex items-center mb-6">
+                  <Users className="h-6 w-6 text-gray-500 mr-2" />
+                  <h2 className="text-xl font-semibold text-gray-900">Members</h2>
                     </div>
-                    <div className="flex items-center">
-                        <div className="w-16 h-16 bg-indigo-100 rounded-full flex items-center justify-center text-indigo-600 font-semibold text-2xl">
-                            {group.name.charAt(0)}
+                
+                <div className="divide-y">
+                  {members.length === 0 ? (
+                    <p className="text-gray-500 py-4">No members found</p>
+                  ) : (
+                    members.map((member) => (
+                      <div key={member.id} className="flex items-center justify-between py-4">
+                        <div className="flex items-center">
+                          <div className="h-10 w-10 rounded-full bg-gray-200 flex items-center justify-center mr-3">
+                            {member.first_name ? member.first_name.charAt(0) : 'U'}
+                          </div>
+                          <div>
+                            <p className="font-medium text-gray-900">
+                              {member.first_name} {member.last_name}
+                              {member.username !== `${member.first_name} ${member.last_name}` && 
+                               ` (${member.username})`}
+                            </p>
+                            <div className="mt-1">
+                              {member.role === "creator" && (
+                                <span className="text-xs bg-yellow-100 text-yellow-800 px-2 py-1 rounded-full mr-2">
+                                  Creator
+                                </span>
+                              )}
+                              {(member.role === "admin" || member.is_admin) && (
+                                <span className="text-xs bg-indigo-100 text-indigo-800 px-2 py-1 rounded-full">
+                                  Admin
+                                </span>
+                              )}
+                              {member.role === "member" && !member.is_admin && (
+                                <span className="text-xs bg-gray-100 text-gray-800 px-2 py-1 rounded-full">
+                                  Member
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                        <div className="ml-6">
-                            <h1 className="text-3xl font-bold text-gray-900">{group.name}</h1>
-                            <p className="text-gray-500 mt-1">{group.memberCount} members</p>
+                        <div className="text-sm text-gray-500">
+                          Joined {new Date(member.joined_at).toLocaleDateString()}
                         </div>
-                    </div>
-                    <p className="text-gray-600 mt-4">{group.description}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+            
+            {/* Join Requests Tab */}
+            {activeTab === 'requests' && isAdmin && (
+              <div>
+                <div className="flex items-center mb-6">
+                  <UserPlus className="h-6 w-6 text-gray-500 mr-2" />
+                  <h2 className="text-xl font-semibold text-gray-900">Join Requests</h2>
+                </div>
+                
+                {isLoadingRequests ? (
+                  <div className="flex justify-center py-8">
+                    <Loader2 className="h-8 w-8 animate-spin text-gray-500" />
+                  </div>
+                ) : joinRequests.length === 0 ? (
+                  <div className="text-center py-8 text-gray-500">
+                    No pending join requests
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {joinRequests.map((request) => (
+                      <div key={request.id} className="border rounded-lg p-4 flex items-center justify-between">
+                        <div>
+                          <div className="flex items-center">
+                            <div className="h-10 w-10 rounded-full bg-gray-200 flex items-center justify-center mr-3">
+                              {request.first_name ? request.first_name.charAt(0) : 'U'}
+                            </div>
+                            <div>
+                              <p className="font-medium text-gray-900">
+                                {request.first_name} {request.last_name}
+                                {request.username !== `${request.first_name} ${request.last_name}` && 
+                                 ` (${request.username})`}
+                              </p>
+                              <p className="text-sm text-gray-500">
+                                Requested {new Date(request.requested_at).toLocaleDateString()}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => handleJoinRequest(request.id, 'decline')}
+                            disabled={requestActionLoading === request.id}
+                            className="px-3 py-2 bg-white border border-red-300 text-red-700 rounded-md hover:bg-red-50 disabled:opacity-50"
+                          >
+                            {requestActionLoading === request.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              "Decline"
+                            )}
+                          </button>
+                          <button
+                            onClick={() => handleJoinRequest(request.id, 'accept')}
+                            disabled={requestActionLoading === request.id}
+                            className="px-3 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50"
+                          >
+                            {requestActionLoading === request.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              "Accept"
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            
+            {/* Pending Invitations Tab */}
+            {activeTab === 'invitations' && isAdmin && (
+              <div>
+                <div className="flex items-center mb-6">
+                  <UserPlus className="h-6 w-6 text-gray-500 mr-2" />
+                  <h2 className="text-xl font-semibold text-gray-900">Pending Invitations</h2>
+                </div>
+                
+                {isLoadingInvitations ? (
+                  <div className="flex justify-center py-8">
+                    <Loader2 className="h-8 w-8 animate-spin text-gray-500" />
+                  </div>
+                ) : pendingInvitations.length === 0 ? (
+                  <div className="text-center py-8 text-gray-500">
+                    No pending invitations
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {pendingInvitations.map((invitation) => (
+                      <div key={invitation.id} className="border rounded-lg p-4 flex items-center justify-between">
+                        <div>
+                          <div className="flex items-center">
+                            <div className="h-10 w-10 rounded-full bg-gray-200 flex items-center justify-center mr-3">
+                              {invitation.invited_first_name ? invitation.invited_first_name.charAt(0) : 'U'}
+                            </div>
+                            <div>
+                              <p className="font-medium text-gray-900">
+                                {invitation.invited_first_name} {invitation.invited_last_name}
+                                {invitation.invited_username !== `${invitation.invited_first_name} ${invitation.invited_last_name}` && 
+                                  ` (${invitation.invited_username})`}
+                              </p>
+                              <p className="text-sm text-gray-500">
+                                Invited by <span className="font-medium">{invitation.inviter_first_name}</span> on {new Date(invitation.invited_at).toLocaleDateString()}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => handleInvitationResponse(invitation.id, 'decline')}
+                            disabled={invitationActionLoading === invitation.id}
+                            className="px-3 py-2 bg-white border border-red-300 text-red-700 rounded-md hover:bg-red-50 disabled:opacity-50"
+                          >
+                            {invitationActionLoading === invitation.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              "Decline"
+                            )}
+                          </button>
+                          <button
+                            onClick={() => handleInvitationResponse(invitation.id, 'approve')}
+                            disabled={invitationActionLoading === invitation.id}
+                            className="px-3 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50"
+                          >
+                            {invitationActionLoading === invitation.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              "Approve"
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            
+            {/* Chat Tab */}
+            {activeTab === 'chat' && (
+              <div>
+                <div className="flex items-center mb-6">
+                  <MessageSquare className="h-6 w-6 text-gray-500 mr-2" />
+                  <h2 className="text-xl font-semibold text-gray-900">Public Chat</h2>
                 </div>
 
-                {/* Group Navigation Bar */}
-                <div className="bg-white rounded-lg shadow-sm mb-8">
-                    <nav className="flex" aria-label="Group Navigation">
-                        <button
-                            onClick={() => setActiveTab('posts')}
-                            className={`flex-1 py-4 px-6 text-center font-medium text-sm rounded-tl-lg rounded-bl-lg transition-all duration-200 ${
-                                activeTab === 'posts'
-                                    ? 'bg-indigo-50 text-indigo-700 border-b-2 border-indigo-600'
-                                    : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                <div className="border rounded-lg h-[calc(100vh-320px)] flex flex-col">
+                  {/* Chat Messages */}
+                  <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                    {isLoadingChat ? (
+                      <div className="flex justify-center items-center h-full">
+                        <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
+                      </div>
+                    ) : messages.length === 0 ? (
+                      <div className="flex justify-center items-center h-full text-gray-400">
+                        No messages yet. Start the conversation!
+                      </div>
+                    ) : (
+                      messages.map((message, index) => {
+                        const isCurrentUser = message.sender_id === userId;
+                        const isSystem = message.type === 'system';
+
+                        if (isSystem) {
+                          return (
+                            <div key={`system-${index}`} className="text-center my-2">
+                              <span className="bg-gray-100 text-gray-500 text-xs px-2 py-1 rounded-full">
+                                {message.content}
+                                {message.timestamp && (
+                                  <span className="ml-2 text-gray-400">
+                                    {new Date(message.timestamp).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div
+                            key={message.id || `msg-${index}`}
+                            className={`flex items-start mb-4 ${
+                              isCurrentUser ? "justify-end" : "justify-start"
                             }`}
-                        >
-                            <span className="block">Posts</span>
-                        </button>
+                          >
+                            {!isCurrentUser && (
+                              <div className="h-8 w-8 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-700 mr-2">
+                                {message.username?.charAt(0).toUpperCase() || '?'}
+                              </div>
+                            )}
+                            <div
+                              className={`max-w-[70%] ${
+                                isCurrentUser
+                                  ? "bg-indigo-500 text-white rounded-tl-lg rounded-tr-lg rounded-bl-lg"
+                                  : "bg-gray-200 text-gray-800 rounded-tl-lg rounded-tr-lg rounded-br-lg"
+                              } px-3 py-2 shadow-sm`}
+                            >
+                              {!isCurrentUser && (
+                                <div className="font-semibold text-xs mb-1">
+                                  {message.username || 'Unknown'}
+                                </div>
+                              )}
+                              <div>{message.content}</div>
+                              <div
+                                className={`text-xs mt-1 ${
+                                  isCurrentUser ? "text-indigo-100" : "text-gray-500"
+                                }`}
+                              >
+                                {new Date(message.timestamp).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                    <div ref={messagesEndRef} />
+                  </div>
+
+                  {/* Chat Input */}
+                  <div className="border-t p-3">
+                    {error && (
+                      <div className="bg-red-100 border border-red-400 text-red-700 px-3 py-2 rounded mb-3">
+                        <p className="text-sm">{error}</p>
+                      </div>
+                    )}
+                    <form onSubmit={sendMessage} className="flex gap-2 relative">
+                      <div className="flex-grow flex items-center relative">
+                        <input
+                          type="text"
+                          value={newMessage}
+                          onChange={(e) => setNewMessage(e.target.value)}
+                          placeholder="Type your message..."
+                          className="w-full p-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
                         <button
-                            onClick={() => setActiveTab('events')}
-                            className={`flex-1 py-4 px-6 text-center font-medium text-sm transition-all duration-200 ${
-                                activeTab === 'events'
-                                    ? 'bg-indigo-50 text-indigo-700 border-b-2 border-indigo-600'
-                                    : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
-                            }`}
+                          type="button"
+                          className="emoji-btn absolute right-2 text-gray-500 hover:text-gray-700"
+                          onClick={() => setShowEmojiPicker(!showEmojiPicker)}
                         >
-                            <span className="block">Events</span>
+                          <Smile className="h-5 w-5" />
                         </button>
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={!newMessage.trim()}
+                        className="bg-indigo-600 text-white px-4 py-2 rounded-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-300 disabled:cursor-not-allowed"
+                      >
+                        <Send className="h-5 w-5" />
+                      </button>
+                    </form>
+                    {showEmojiPicker && (
+                      <div className="absolute bottom-16 right-8 z-10">
+                        <EmojiPicker
+                          onEmojiClick={(emojiObject) => {
+                            setNewMessage((prev) => prev + emojiObject.emoji);
+                            setShowEmojiPicker(false);
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+            
+            {/* Posts Tab */}
+            {activeTab === 'posts' && (
+              <div>
+                <div className="flex items-center mb-6">
+                  <FileText className="h-6 w-6 text-gray-500 mr-2" />
+                  <h2 className="text-xl font-semibold text-gray-900">Posts</h2>
+                </div>
+                
+                <div className="flex justify-center items-center h-64 border rounded-lg">
+                  <div className="text-center">
+                    <div className="text-gray-400 mb-2">Post functionality coming soon</div>
                         <button
-                            onClick={() => setActiveTab('chat')}
-                            className={`flex-1 py-4 px-6 text-center font-medium text-sm rounded-tr-lg rounded-br-lg transition-all duration-200 ${
-                                activeTab === 'chat'
-                                    ? 'bg-indigo-50 text-indigo-700 border-b-2 border-indigo-600'
-                                    : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
-                            }`}
-                        >
-                            <span className="block">Group Chat</span>
+                      className="px-4 py-2 bg-gray-200 text-gray-700 rounded-md hover:bg-gray-300"
+                      onClick={() => alert('This feature is coming soon!')}
+                    >
+                      Create New Post
                         </button>
-                    </nav>
+                  </div>
+                </div>
+              </div>
+            )}
+            
+            {/* Events Tab */}
+            {activeTab === 'events' && (
+              <div>
+                <div className="flex items-center mb-6">
+                  <Calendar className="h-6 w-6 text-gray-500 mr-2" />
+                  <h2 className="text-xl font-semibold text-gray-900">Events</h2>
                 </div>
 
-                {/* Content Area */}
-                <div className="bg-white rounded-lg shadow-sm p-6">
-                    {renderContent()}
+                <div className="flex justify-center items-center h-64 border rounded-lg">
+                  <div className="text-center">
+                    <div className="text-gray-400 mb-2">Event functionality coming soon</div>
+                    <button 
+                      className="px-4 py-2 bg-gray-200 text-gray-700 rounded-md hover:bg-gray-300"
+                      onClick={() => alert('This feature is coming soon!')}
+                    >
+                      Create New Event
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      
+      {/* Invite Modal */}
+      {showInviteModal && (
+        <div className="fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full flex items-center justify-center z-50">
+          <div className="relative bg-white rounded-lg shadow-xl max-w-md mx-auto p-6 w-full">
+            <h2 className="text-2xl font-bold mb-4">Invite Members</h2>
+            
+            {!isAdmin && (
+              <div className="bg-blue-50 text-blue-700 p-3 rounded-md mb-4">
+                <p>As a regular member, your invitations will require admin approval before they are sent to users.</p>
+              </div>
+            )}
+            
+            {availableUsers.length === 0 ? (
+              <p className="text-gray-500 mb-4">No users available to invite</p>
+            ) : (
+              <div className="mb-6">
+                <label htmlFor="user" className="block text-sm font-medium text-gray-700 mb-1">
+                  Select User to Invite
+                </label>
+                <select
+                  id="user"
+                  value={selectedUserId || ""}
+                  onChange={(e) => setSelectedUserId(Number(e.target.value))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="">Select a user...</option>
+                  {availableUsers.map((user) => (
+                    <option key={user.id} value={user.id}>
+                      {user.nickname || `${user.first_name} ${user.last_name}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            
+            <div className="flex justify-end space-x-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowInviteModal(false);
+                  setSelectedUserId(null);
+                  setError(null);
+                }}
+                className="px-4 py-2 border border-gray-300 rounded-md text-gray-700 hover:bg-gray-50"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleInviteUser}
+                disabled={inviteLoading || !selectedUserId || availableUsers.length === 0}
+                className="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-gray-300 disabled:cursor-not-allowed"
+              >
+                {inviteLoading ? (
+                  <span className="flex items-center">
+                    <Loader2 className="animate-spin h-4 w-4 mr-2" />
+                    Inviting...
+                  </span>
+                ) : (
+                  "Send Invitation"
+                )}
+              </button>
                 </div>
             </div>
+        </div>
+      )}
         </div>
     );
 }

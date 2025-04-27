@@ -291,102 +291,55 @@ func (db *DB) UpdateUser(userID int, data map[string]interface{}) error {
 	return err
 }
 
-// CreateChatConversation creates a new chat conversation
-func (db *DB) CreateChatConversation() (int64, error) {
-	query := `INSERT INTO chat_conversations DEFAULT VALUES`
-	result, err := db.Exec(query)
-	if err != nil {
-		return 0, err
-	}
-	return result.LastInsertId()
-}
-
-// AddChatParticipant adds a user to a chat conversation
-func (db *DB) AddChatParticipant(conversationID, userID int64) error {
-	query := `INSERT INTO chat_participants (conversation_id, user_id) VALUES (?, ?)`
-	_, err := db.Exec(query, conversationID, userID)
-	return err
-}
-
-// SaveChatMessage saves a chat message to the database
-func (db *DB) SaveChatMessage(conversationID, senderID int64, message string) (int64, error) {
-	query := `INSERT INTO chat_messages (conversation_id, sender_id, message) VALUES (?, ?, ?)`
-	result, err := db.Exec(query, conversationID, senderID, message)
-	if err != nil {
-		return 0, err
-	}
-	return result.LastInsertId()
-}
-
-// GetChatMessages retrieves messages for a conversation with pagination
-func (db *DB) GetChatMessages(conversationID int64, limit int, offset int) ([]map[string]interface{}, error) {
+// GetUserConversations retrieves all conversations for a specific user
+func (db *DB) GetUserConversations(userID int) ([]map[string]interface{}, error) {
 	query := `
-        SELECT cm.id, cm.message, cm.sent_at, cm.sender_id,
-               u.first_name, u.last_name, u.nickname
-        FROM chat_messages cm
-        JOIN users u ON cm.sender_id = u.id
-        WHERE cm.conversation_id = ?
-        ORDER BY cm.sent_at DESC
-        LIMIT ? OFFSET ?`
+		SELECT c.id, c.name, c.created_at, c.updated_at, c.is_public 
+		FROM chat_conversations c
+		JOIN chat_participants p ON c.id = p.conversation_id
+		WHERE p.user_id = ?
+		OR c.is_public = 1
+		ORDER BY c.updated_at DESC
+	`
 
-	rows, err := db.Query(query, conversationID, limit, offset)
+	rows, err := db.Query(query, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var messages []map[string]interface{}
+	var conversations []map[string]interface{}
 	for rows.Next() {
-		var id, senderID int64
-		var message, sentAt, firstName, lastName string
-		var nickname sql.NullString
+		var id int64
+		var name, createdAt, updatedAt string
+		var isPublic bool
 
-		err := rows.Scan(&id, &message, &sentAt, &senderID, &firstName, &lastName, &nickname)
-		if err != nil {
+		if err := rows.Scan(&id, &name, &createdAt, &updatedAt, &isPublic); err != nil {
 			return nil, err
 		}
 
-		senderName := firstName + " " + lastName
-		if nickname.Valid {
-			senderName = nickname.String
+		conversation := map[string]interface{}{
+			"id":         id,
+			"name":       name,
+			"created_at": createdAt,
+			"updated_at": updatedAt,
+			"is_public":  isPublic,
 		}
-
-		messages = append(messages, map[string]interface{}{
-			"id":          id,
-			"message":     message,
-			"sent_at":     sentAt,
-			"sender_id":   senderID,
-			"sender_name": senderName,
-		})
+		conversations = append(conversations, conversation)
 	}
 
-	return messages, nil
+	return conversations, nil
 }
 
-// GetPublicChat gets or creates the public chat conversation
-func (db *DB) GetPublicChat() (int64, error) {
-	// Try to find existing public chat (conventionally ID 1)
-	var id int64
-	err := db.QueryRow("SELECT id FROM chat_conversations WHERE id = 1").Scan(&id)
-	if err == nil {
-		return id, nil
-	}
-
-	// If not found, create it
-	if err == sql.ErrNoRows {
-		return db.CreateChatConversation()
-	}
-
-	return 0, err
-}
-
-// GetChatParticipants gets all participants in a chat conversation
-func (db *DB) GetChatParticipants(conversationID int64) ([]map[string]interface{}, error) {
+// GetChatMessages retrieves all messages for a specific conversation
+func (db *DB) GetChatMessages(conversationID int64) ([]map[string]interface{}, error) {
 	query := `
-        SELECT u.id, u.first_name, u.last_name, u.nickname, cp.joined_at
-        FROM chat_participants cp
-        JOIN users u ON cp.user_id = u.id
-        WHERE cp.conversation_id = ?`
+		SELECT m.id, m.content, m.created_at, m.sender_id, u.first_name, u.email
+		FROM chat_messages m
+		JOIN users u ON m.sender_id = u.id
+		WHERE m.conversation_id = ?
+		ORDER BY m.created_at ASC
+	`
 
 	rows, err := db.Query(query, conversationID)
 	if err != nil {
@@ -394,28 +347,105 @@ func (db *DB) GetChatParticipants(conversationID int64) ([]map[string]interface{
 	}
 	defer rows.Close()
 
-	var participants []map[string]interface{}
+	var messages []map[string]interface{}
 	for rows.Next() {
-		var id int
-		var firstName, lastName, joinedAt string
-		var nickname sql.NullString
+		var id int64
+		var content, createdAt, firstName, email string
+		var senderID int
 
-		err := rows.Scan(&id, &firstName, &lastName, &nickname, &joinedAt)
-		if err != nil {
+		if err := rows.Scan(&id, &content, &createdAt, &senderID, &firstName, &email); err != nil {
 			return nil, err
 		}
 
-		displayName := firstName + " " + lastName
-		if nickname.Valid {
-			displayName = nickname.String
+		message := map[string]interface{}{
+			"id":         id,
+			"content":    content,
+			"created_at": createdAt,
+			"sender_id":  senderID,
+			"first_name": firstName,
+			"email":      email,
 		}
-
-		participants = append(participants, map[string]interface{}{
-			"id":           id,
-			"display_name": displayName,
-			"joined_at":    joinedAt,
-		})
+		messages = append(messages, message)
 	}
 
-	return participants, nil
+	return messages, nil
+}
+
+// GetOrCreateConversation gets an existing conversation between two users or creates a new one
+func (db *DB) GetOrCreateConversation(user1ID, user2ID int) (int64, error) {
+	// First try to find existing conversation
+	query := `
+		SELECT c.id 
+		FROM chat_conversations c
+		JOIN chat_participants p1 ON c.id = p1.conversation_id
+		JOIN chat_participants p2 ON c.id = p2.conversation_id
+		WHERE p1.user_id = ? AND p2.user_id = ? AND c.is_public = 0
+		LIMIT 1
+	`
+
+	var conversationID int64
+	err := db.QueryRow(query, user1ID, user2ID).Scan(&conversationID)
+	if err == nil {
+		// Found existing conversation
+		return conversationID, nil
+	} else if err != sql.ErrNoRows {
+		// Database error
+		return 0, err
+	}
+
+	// No existing conversation found, create a new one
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+
+	// Insert new conversation
+	createQuery := `INSERT INTO chat_conversations (name, updated_at) VALUES (?, datetime('now'))`
+	result, err := tx.Exec(createQuery, fmt.Sprintf("Chat between %d and %d", user1ID, user2ID))
+	if err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+
+	newConversationID, err := result.LastInsertId()
+	if err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+
+	// Add participants
+	_, err = tx.Exec(`INSERT INTO chat_participants (conversation_id, user_id) VALUES (?, ?)`, newConversationID, user1ID)
+	if err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+
+	_, err = tx.Exec(`INSERT INTO chat_participants (conversation_id, user_id) VALUES (?, ?)`, newConversationID, user2ID)
+	if err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+
+	return newConversationID, nil
+}
+
+// SaveChatMessage saves a message to the database
+func (db *DB) SaveChatMessage(conversationID int64, senderID int, content string) error {
+	query := `
+		INSERT INTO chat_messages (conversation_id, sender_id, content)
+		VALUES (?, ?, ?)
+	`
+
+	_, err := db.Exec(query, conversationID, senderID, content)
+	if err != nil {
+		return err
+	}
+
+	// Update conversation's last updated time
+	_, err = db.Exec(`UPDATE chat_conversations SET updated_at = datetime('now') WHERE id = ?`, conversationID)
+	return err
 }

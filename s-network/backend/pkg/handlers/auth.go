@@ -65,11 +65,11 @@ func RegisterHandler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	
+
 	var req RegisterRequest
-	
+
 	contentType := r.Header.Get("Content-Type")
-	
+
 	// Parse request based on Content-Type
 	if contentType == "application/json" {
 		// Handle JSON request
@@ -92,7 +92,7 @@ func RegisterHandler(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		
+
 		// Extract fields from form
 		req.Email = r.FormValue("email")
 		req.Password = r.FormValue("password")
@@ -101,7 +101,7 @@ func RegisterHandler(w http.ResponseWriter, r *http.Request) {
 		req.DOB = r.FormValue("dob")
 		req.Nickname = r.FormValue("nickname")
 		req.AboutMe = r.FormValue("aboutMe")
-		
+
 		// Handle avatar file if present
 		file, _, err := r.FormFile("avatar")
 		if err == nil {
@@ -120,7 +120,7 @@ func RegisterHandler(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		
+
 		req.Email = r.FormValue("email")
 		req.Password = r.FormValue("password")
 		req.FirstName = r.FormValue("firstName")
@@ -202,7 +202,7 @@ func LoginHandler(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		
+
 		req.Email = r.FormValue("email")
 		req.Password = r.FormValue("password")
 	}
@@ -255,7 +255,7 @@ func LoginHandler(w http.ResponseWriter, r *http.Request) {
 		"user_id": user["id"],
 		"email":   user["email"],
 	}
-	
+
 	sessionDataJSON, err := json.Marshal(sessionData)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
@@ -268,7 +268,7 @@ func LoginHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Set expiry for 7 days
 	expiryTime := time.Now().Add(7 * 24 * time.Hour).Format(time.RFC3339)
-	
+
 	// Save session to database
 	err = db.SaveSession(sessionID, user["id"].(int), string(sessionDataJSON), expiryTime)
 	if err != nil {
@@ -308,16 +308,16 @@ func LogoutHandler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	
+
 	session, _ := store.Get(r, "session")
-	
+
 	// Get session ID from cookie
 	sessionID, ok := session.Values["session_id"].(string)
 	if ok {
 		// Delete session from database
 		db.DeleteSession(sessionID)
 	}
-	
+
 	// Clear the cookie
 	session.Options.MaxAge = -1
 	session.Save(r, w)
@@ -336,7 +336,7 @@ func GetProfile(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	
+
 	session, _ := store.Get(r, "session")
 	sessionID, ok := session.Values["session_id"].(string)
 	if !ok {
@@ -347,7 +347,7 @@ func GetProfile(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	
+
 	// Get session from database
 	dbSession, err := db.GetSession(sessionID)
 	if err != nil {
@@ -358,7 +358,7 @@ func GetProfile(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	
+
 	// Get user ID from session
 	userID := dbSession["user_id"].(int)
 
@@ -390,14 +390,14 @@ func AuthMiddleware(next http.Handler) http.Handler {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
-		
+
 		// Verify session in database
 		_, err := db.GetSession(sessionID)
 		if err != nil {
 			http.Error(w, "Session expired or invalid", http.StatusUnauthorized)
 			return
 		}
-		
+
 		next.ServeHTTP(w, r)
 	})
 }
@@ -409,7 +409,7 @@ func CheckAuth(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	
+
 	session, _ := store.Get(r, "session")
 	sessionID, ok := session.Values["session_id"].(string)
 	if !ok {
@@ -420,7 +420,7 @@ func CheckAuth(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	
+
 	// Verify session in database
 	dbSession, err := db.GetSession(sessionID)
 	if err != nil {
@@ -431,7 +431,7 @@ func CheckAuth(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -594,4 +594,4 @@ func UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		"message": "Profile updated successfully",
 		"user":    user,
 	})
-} 
+}
