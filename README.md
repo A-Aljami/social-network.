@@ -19,7 +19,7 @@
     - [ ] admin can  kick and select (feacturs)
     - [x] Emojis 
     - [ ] post    
-    - [ ] Event
+    - [x] Event
         - Title
         - Description
         - Day/Time

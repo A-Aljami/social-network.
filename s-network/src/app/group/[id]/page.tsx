@@ -6,6 +6,12 @@ import { UserPlus, Users, LogOut, Loader2, User, Send, MessageSquare, Calendar, 
 import Link from "next/link";
 import dynamic from 'next/dynamic';
 
+// Import the EventsTab component
+const EventsTab = dynamic(() => import('./EventsTab'), {
+  ssr: false,
+  loading: () => <div className="h-full w-full flex justify-center items-center py-12"><Loader2 className="h-8 w-8 animate-spin text-gray-500" /></div>
+});
+
 interface Group {
   id: number;
   title: string;
@@ -90,6 +96,7 @@ export default function GroupDetails() {
   const [requestActionLoading, setRequestActionLoading] = useState<number | null>(null);
   const [invitationActionLoading, setInvitationActionLoading] = useState<number | null>(null);
   const [creatorUsername, setCreatorUsername] = useState<string>("");
+  const [eventNotificationCount, setEventNotificationCount] = useState(0);
 
   // Chat state
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -182,9 +189,10 @@ export default function GroupDetails() {
         setIsAdmin(data.is_admin);
         setUserId(data.user_id); // Set userId
         
-        // If user is a member, fetch members
+        // If user is a member, fetch members and event notifications
         if (data.is_member) {
           fetchGroupMembers();
+          fetchEventNotifications();
         }
         
         // If user is an admin, fetch join requests and pending invitations
@@ -203,6 +211,24 @@ export default function GroupDetails() {
 
     fetchGroupDetails();
   }, [groupId, router]);
+
+  // Fetch event notifications count
+  const fetchEventNotifications = async () => {
+    try {
+      const response = await fetch(`http://localhost:8080/api/event-notifications`, {
+        credentials: "include",
+      });
+      
+      if (!response.ok) {
+        return;
+      }
+      
+      const data = await response.json();
+      setEventNotificationCount(data.count || 0);
+    } catch (err) {
+      console.error("Failed to fetch event notifications:", err);
+    }
+  };
 
   // Setup WebSocket for chat
   useEffect(() => {
@@ -623,9 +649,9 @@ export default function GroupDetails() {
                   Posts
                 </button>
                 
-                <button 
+                <button
                   onClick={() => setActiveTab('events')}
-                  className={`px-6 py-4 text-sm font-medium ${
+                  className={`px-6 py-4 text-sm font-medium relative ${
                     activeTab === 'events'
                       ? 'border-b-2 border-indigo-500 text-indigo-600'
                       : 'text-gray-500 hover:text-gray-700 hover:border-gray-300'
@@ -633,8 +659,14 @@ export default function GroupDetails() {
                 >
                   <Calendar className="h-5 w-5 mr-2 inline-block" />
                   Events
+                  {eventNotificationCount > 0 && (
+                    <span className="absolute top-2 right-1 bg-red-500 text-white text-xs font-bold rounded-full h-5 w-5 flex items-center justify-center">
+                      {eventNotificationCount}
+                    </span>
+                  )}
                 </button>
               </nav>
+              
             </div>
           </div>
         )}
@@ -987,24 +1019,12 @@ export default function GroupDetails() {
             
             {/* Events Tab */}
             {activeTab === 'events' && (
-              <div>
-                <div className="flex items-center mb-6">
-                  <Calendar className="h-6 w-6 text-gray-500 mr-2" />
-                  <h2 className="text-xl font-semibold text-gray-900">Events</h2>
-                </div>
-
-                <div className="flex justify-center items-center h-64 border rounded-lg">
-                  <div className="text-center">
-                    <div className="text-gray-400 mb-2">Event functionality coming soon</div>
-                    <button 
-                      className="px-4 py-2 bg-gray-200 text-gray-700 rounded-md hover:bg-gray-300"
-                      onClick={() => alert('This feature is coming soon!')}
-                    >
-                      Create New Event
-                    </button>
-                  </div>
-                </div>
-              </div>
+              <EventsTab 
+                groupId={parseInt(groupId as string)} 
+                isAdmin={isAdmin} 
+                isMember={isMember}
+                userId={userId}
+              />
             )}
           </div>
         )}
@@ -1078,3 +1098,5 @@ export default function GroupDetails() {
         </div>
     );
 }
+
+
