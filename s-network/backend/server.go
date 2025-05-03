@@ -31,7 +31,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 		// Always set CORS headers
 		w.Header().Set("Access-Control-Allow-Origin", "http://localhost:3000")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, Cache-Control, Pragma")
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 
 		// Handle preflight OPTIONS requests
@@ -100,7 +100,11 @@ func init() {
 	// Create database directory if it doesn't exist
 	dbDir := "./data"
 	if _, err := os.Stat(dbDir); os.IsNotExist(err) {
-		os.MkdirAll(dbDir, 0755)
+		err = os.MkdirAll(dbDir, 0755)
+		if err != nil {
+			log.Printf("Failed to create database directory: %v", err)
+		}
+		log.Printf("Created database directory: %s", dbDir)
 	}
 
 	// Create uploads directory if it doesn't exist
@@ -110,7 +114,18 @@ func init() {
 	}
 
 	var err error
-	db, err = sqlite.New("./data/social-network.db")
+	dbPath := "./data/social-network.db"
+	log.Printf("Using database at path: %s", dbPath)
+
+	// Check if database already exists
+	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
+		log.Printf("Database file doesn't exist, will create a new one")
+	} else {
+		log.Printf("Database file already exists")
+	}
+
+	// Connect to the database
+	db, err = sqlite.New(dbPath)
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
@@ -126,9 +141,11 @@ func init() {
 	migrationPath := filepath.Join(wd, "pkg", "db", "migrations", "sqlite")
 	migrationPath = filepath.ToSlash(migrationPath)
 
+	log.Printf("Running migrations from path: %s", migrationPath)
 	if err := db.Migrate(migrationPath); err != nil {
 		log.Fatalf("Failed to run migrations: %v", err)
 	}
+	log.Printf("Database migrations completed successfully")
 
 	// Initialize session store
 	store = sessions.NewCookieStore(sessionKey)
@@ -143,10 +160,27 @@ func init() {
 
 	// Initialize chat system
 	handlers.InitChat()
+
+	// Initialize private messaging system
+	handlers.InitPrivateMessages()
+
+	// Initialize improved private messaging
+	handlers.InitImprovedPrivateMessages()
+
+	// Log the initialization completion
+	log.Printf("Server initialization completed successfully")
 }
 
 func main() {
 	r := mux.NewRouter()
+
+	// Initialize subsystems
+	// Initialize chat broadcaster
+	handlers.InitChat()
+	// Initialize notification system
+	handlers.InitNotifications()
+	// Initialize private messaging system
+	handlers.InitPrivateMessages()
 
 	// Apply middlewares globally - order matters!
 	// CORS middleware first
@@ -161,12 +195,47 @@ func main() {
 	r.PathPrefix("/uploads/").Handler(http.StripPrefix("/uploads/", fs))
 
 	// Public routes
-	r.HandleFunc("/api/register", handlers.RegisterHandler).Methods("POST", "OPTIONS")
-	r.HandleFunc("/api/login", handlers.LoginHandler).Methods("POST", "OPTIONS")
+	r.HandleFunc("/api/auth/register", handlers.RegisterHandler).Methods("POST", "OPTIONS")
+	r.HandleFunc("/api/auth/login", handlers.LoginHandler).Methods("POST", "OPTIONS")
 	r.HandleFunc("/api/auth/check", handlers.CheckAuth).Methods("GET", "OPTIONS")
 
-	// WebSocket endpoint for chat - moved up in the routes list
-	r.HandleFunc("/api/ws", handlers.HandleWebSocket).Methods("GET", "OPTIONS")
+	// Debug endpoints
+	r.HandleFunc("/api/debug/cookies", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		session, err := handlers.GetStore().Get(r, "session")
+
+		response := map[string]interface{}{
+			"cookies": make([]string, 0),
+			"session": map[string]interface{}{
+				"values": session.Values,
+				"error":  "",
+			},
+		}
+
+		// Log all cookies for debugging
+		for _, cookie := range r.Cookies() {
+			log.Printf("Cookie: %s=%s", cookie.Name, cookie.Value)
+			response["cookies"] = append(response["cookies"].([]string),
+				fmt.Sprintf("%s=%s", cookie.Name, cookie.Value))
+		}
+
+		if err != nil {
+			response["session"].(map[string]interface{})["error"] = err.Error()
+		}
+
+		json.NewEncoder(w).Encode(response)
+	}).Methods("GET", "OPTIONS")
+
+	// Test users creation (temporary endpoint for development)
+
+	// WebSocket endpoints - no authentication middleware here because it's handled inside the handlers
+	r.HandleFunc("/api/ws", handlers.HandleWebSocket)
+	r.HandleFunc("/api/notifications/ws", handlers.HandleNotificationsWebSocket)
+	r.HandleFunc("/api/chat/private-messages/ws", handlers.HandlePrivateMessageWS)
+	r.HandleFunc("/api/chat/improved-messages/ws", handlers.HandleImprovedPrivateMessageWS)
+
+	// Create a new route to ensure backward compatibility
+	r.HandleFunc("/api/improved-messages/ws", handlers.HandleImprovedPrivateMessageWS) // Add alternative route for client compatibility
 
 	// Chat messages endpoint
 	r.HandleFunc("/api/chat/messages", handlers.GetChatMessages).Methods("GET", "OPTIONS")
@@ -174,13 +243,25 @@ func main() {
 	// Private routes (require authentication)
 	authRouter := r.PathPrefix("/api").Subrouter()
 	authRouter.Use(handlers.AuthMiddleware)
+
 	authRouter.HandleFunc("/profile", handlers.GetProfile).Methods("GET", "OPTIONS")
 	authRouter.HandleFunc("/profile/update", handlers.UpdateProfile).Methods("POST", "OPTIONS")
 	authRouter.HandleFunc("/logout", handlers.LogoutHandler).Methods("POST", "OPTIONS")
 
-	// Chat routes
+	// User invitations
+	authRouter.HandleFunc("/user/invitations", handlers.GetUserInvitations).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/invitations/{id:[0-9]+}/{status:accept|decline}", handlers.RespondToInvitation).Methods("POST", "OPTIONS")
 
-	// Note: WebSocket handler is now registered on the main router, not here
+	// Private messaging routes
+	authRouter.HandleFunc("/chat/private-messages/conversations", handlers.GetConversationList).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/chat/private-messages/user/{id:[0-9]+}", handlers.GetConversation).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/chat/private-messages/users", handlers.GetUserList).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/private-messages/users", handlers.GetUserList).Methods("GET", "OPTIONS") // Legacy route for compatibility
+
+	// Improved private message routes
+	authRouter.HandleFunc("/chat/improved-messages", handlers.HandleGetImprovedPrivateMessages).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/chat/improved-messages/send", handlers.HandleSendImprovedPrivateMessage).Methods("POST", "OPTIONS")
+	authRouter.HandleFunc("/chat/improved-messages/read/{id:[0-9]+}", handlers.HandleMarkMessageRead).Methods("POST", "OPTIONS")
 
 	// Group routes
 	authRouter.HandleFunc("/group", handlers.GetGroups).Methods("GET", "OPTIONS")
@@ -199,6 +280,9 @@ func main() {
 	// Group chat routes
 	authRouter.HandleFunc("/group/{id:[0-9]+}/chat", handlers.HandleGroupChat)
 	authRouter.HandleFunc("/group/{id:[0-9]+}/messages", handlers.GetGroupMessages).Methods("GET", "OPTIONS")
+
+	// Add a public route for the improved private messages
+	r.HandleFunc("/api/public/improved-messages", handlers.HandleGetImprovedPrivateMessages).Methods("GET", "OPTIONS")
 
 	// 404 Handler for undefined routes
 	r.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

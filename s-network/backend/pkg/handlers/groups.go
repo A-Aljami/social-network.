@@ -394,6 +394,47 @@ func InviteToGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Send a notification if the invitation status is 'pending'
+	if invitationStatus == "pending" {
+		// Get the group and inviter info to include in notification
+		var groupName string
+		var inviterName string
+
+		// Get group name
+		err = db.QueryRow("SELECT title FROM groups WHERE id = ?", groupID).Scan(&groupName)
+		if err != nil {
+			log.Printf("Failed to get group title: %v", err)
+			groupName = "Unknown Group"
+		}
+
+		// Get inviter name
+		var firstName, lastName string
+		var nickname sql.NullString
+		err = db.QueryRow("SELECT first_name, last_name, nickname FROM users WHERE id = ?", inviterID).Scan(&firstName, &lastName, &nickname)
+		if err != nil {
+			log.Printf("Failed to get inviter name: %v", err)
+			inviterName = "Unknown User"
+		} else {
+			if nickname.Valid && nickname.String != "" {
+				inviterName = nickname.String
+			} else {
+				inviterName = firstName + " " + lastName
+			}
+		}
+
+		// Create invitation notification content
+		invitationData := map[string]interface{}{
+			"group_id":     groupID,
+			"group_name":   groupName,
+			"inviter_id":   inviterID,
+			"inviter_name": inviterName,
+			"invited_at":   time.Now(),
+		}
+
+		// Send the notification
+		SendInvitationNotification(req.UserID, invitationData)
+	}
+
 	// Prepare response message
 	responseMsg := "Invitation sent successfully"
 	if invitationStatus == "pending_admin_approval" {
@@ -1527,6 +1568,48 @@ func RespondToAdminInvitation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Send notification if invitation was approved
+	if decision == "approve" {
+		// Get the group and inviter info to include in notification
+		var groupName string
+		var inviterName string
+
+		// Get group name
+		err = db.QueryRow("SELECT title FROM groups WHERE id = ?", groupID).Scan(&groupName)
+		if err != nil {
+			log.Printf("Failed to get group title: %v", err)
+			groupName = "Unknown Group"
+		}
+
+		// Get admin name
+		var firstName, lastName string
+		var nickname sql.NullString
+		err = db.QueryRow("SELECT first_name, last_name, nickname FROM users WHERE id = ?", adminID).Scan(&firstName, &lastName, &nickname)
+		if err != nil {
+			log.Printf("Failed to get admin name: %v", err)
+			inviterName = "Unknown User"
+		} else {
+			if nickname.Valid && nickname.String != "" {
+				inviterName = nickname.String
+			} else {
+				inviterName = firstName + " " + lastName
+			}
+		}
+
+		// Create invitation notification content
+		invitationData := map[string]interface{}{
+			"group_id":     groupID,
+			"group_name":   groupName,
+			"inviter_id":   invitation.InviterID,
+			"inviter_name": inviterName,
+			"invited_at":   time.Now(),
+			"message":      "Your group invitation has been approved by an admin",
+		}
+
+		// Send the notification
+		SendInvitationNotification(invitation.UserID, invitationData)
+	}
+
 	message := "Invitation approved. The user can now accept it."
 	if decision == "decline" {
 		message = "Invitation declined."
@@ -1535,4 +1618,3 @@ func RespondToAdminInvitation(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"message": message})
 }
-

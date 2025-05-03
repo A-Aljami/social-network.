@@ -47,9 +47,9 @@ export default function Login() {
       const backendUrl =
         process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
 
-      console.log("Sending login request to:", `${backendUrl}/api/login`);
+      console.log("Sending login request to:", `${backendUrl}/api/auth/login`);
 
-      const response = await fetch(`${backendUrl}/api/login`, {
+      const response = await fetch(`${backendUrl}/api/auth/login`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, CheckCircle, XCircle, Bell } from "lucide-react";
 import Link from "next/link";
@@ -16,34 +16,135 @@ interface Invitation {
   inviter_name: string;
 }
 
+interface NotificationContent {
+  group_id: number;
+  group_name: string;
+  inviter_id: number;
+  inviter_name: string;
+  invited_at: string;
+  message?: string;
+}
+
 export default function Invitations() {
   const router = useRouter();
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
+  const [notificationCount, setNotificationCount] = useState(0);
 
   useEffect(() => {
     fetchInvitations();
+    connectToNotificationsWS();
+
+    // Dispatch a custom event to reset invitations count in navbar
+    const event = new CustomEvent('resetInvitationCount');
+    document.dispatchEvent(event);
+
+    return () => {
+      // Cleanup WebSocket connection on unmount
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.close();
+      }
+    };
   }, []);
+
+  const connectToNotificationsWS = () => {
+    // Close existing connection if any
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.close();
+    }
+
+    const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+    const ws = new WebSocket(`ws://${backendUrl.replace(/^https?:\/\//, '')}/api/notifications/ws`);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      console.log("Notifications WebSocket connected");
+      setWsConnected(true);
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const notification = JSON.parse(event.data);
+        
+        // Handle different notification types
+        if (notification.type === "invitation") {
+          handleInvitationNotification(notification.content as NotificationContent);
+        } else if (notification.type === "connected") {
+          console.log("Notification service connected:", notification.content);
+        }
+      } catch (err) {
+        console.error("Error parsing notification:", err);
+      }
+    };
+
+    ws.onerror = (error) => {
+      console.error("WebSocket error:", error);
+      setWsConnected(false);
+    };
+
+    ws.onclose = () => {
+      console.log("Notifications WebSocket closed");
+      setWsConnected(false);
+      
+      // Try to reconnect after a delay
+      setTimeout(() => {
+        if (document.visibilityState !== "hidden") {
+          connectToNotificationsWS();
+        }
+      }, 3000);
+    };
+  };
+
+  const handleInvitationNotification = (content: NotificationContent) => {
+    // Check if we already have this invitation (by group_id and inviter_id)
+    // For simplicity, we'll just refetch all invitations
+    fetchInvitations();
+    
+    // Increase notification count
+    setNotificationCount(prev => prev + 1);
+    
+    // Show a success message
+    const message = content.message || `You've been invited to join ${content.group_name}`;
+    setSuccessMessage(message);
+    
+    // Clear success message after a delay
+    setTimeout(() => {
+      setSuccessMessage(null);
+    }, 5000);
+  };
 
   const fetchInvitations = async () => {
     try {
-      const response = await fetch("http://localhost:8080/api/user/invitations", {
+      setIsLoading(true);
+      setError(null);
+      
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      
+      const response = await fetch(`${backendUrl}/api/user/invitations`, {
         credentials: "include",
       });
       
       if (!response.ok) {
+        if (response.status === 401) {
+          // Unauthorized - redirect to login
+          router.push('/login');
+          return;
+        }
         throw new Error(`HTTP error! Status: ${response.status}`);
       }
       
       const data = await response.json();
       // Ensure invitations is always an array
       setInvitations(Array.isArray(data) ? data : []);
-      setIsLoading(false);
+      
     } catch (err) {
       console.error("Failed to fetch invitations:", err);
       setError("Failed to load invitations. Please try again later.");
+    } finally {
       setIsLoading(false);
     }
   };
@@ -53,7 +154,9 @@ export default function Invitations() {
       setIsLoading(true);
       setError(null);
       
-      const response = await fetch(`http://localhost:8080/api/invitations/${invitationId}/${status}`, {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      
+      const response = await fetch(`${backendUrl}/api/invitations/${invitationId}/${status}`, {
         method: "POST",
         credentials: "include",
       });
@@ -99,9 +202,22 @@ export default function Invitations() {
     <div className="min-h-screen bg-gray-50">
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <div className="bg-white rounded-lg shadow-sm p-6 mb-8">
-          <div className="flex items-center mb-4">
-            <Bell className="h-6 w-6 text-indigo-600 mr-2" />
-            <h1 className="text-2xl font-bold text-gray-900">Group Invitations</h1>
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center">
+              <Bell className="h-6 w-6 text-indigo-600 mr-2" />
+              <h1 className="text-2xl font-bold text-gray-900">Group Invitations</h1>
+            </div>
+            {wsConnected ? (
+              <span className="text-xs bg-green-100 text-green-800 px-2 py-1 rounded-full flex items-center">
+                <span className="w-2 h-2 bg-green-500 rounded-full mr-1"></span>
+                Live
+              </span>
+            ) : (
+              <span className="text-xs bg-gray-100 text-gray-800 px-2 py-1 rounded-full flex items-center">
+                <span className="w-2 h-2 bg-gray-500 rounded-full mr-1"></span>
+                Offline
+              </span>
+            )}
           </div>
           
           <p className="text-gray-600 mb-4">

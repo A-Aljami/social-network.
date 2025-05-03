@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Bell } from "lucide-react";
+import { Bell, Home, User, Users, MessageSquare, MessageCircle } from "lucide-react";
 
 export default function Navbar() {
   const router = useRouter();
@@ -11,6 +11,8 @@ export default function Navbar() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [loading, setLoading] = useState(true);
   const [invitationCount, setInvitationCount] = useState(0);
+  const [wsConnected, setWsConnected] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
     // Check authentication status
@@ -30,9 +32,10 @@ export default function Navbar() {
           const data = await response.json();
           setIsLoggedIn(data.authenticated === true);
           
-          // If logged in, check for invitations
+          // If logged in, check for invitations and connect to WebSocket
           if (data.authenticated === true) {
             fetchInvitations();
+            connectToNotificationsWS();
           }
         } else {
           setIsLoggedIn(false);
@@ -46,7 +49,71 @@ export default function Navbar() {
     };
 
     checkAuth();
+
+    // Add event listener for resetting invitation count
+    const handleResetInvitationCount = () => {
+      setInvitationCount(0);
+    };
+
+    document.addEventListener('resetInvitationCount', handleResetInvitationCount);
+
+    return () => {
+      // Clean up WebSocket connection when component unmounts
+      if (wsRef.current) {
+        wsRef.current.close();
+      }
+      // Remove event listener
+      document.removeEventListener('resetInvitationCount', handleResetInvitationCount);
+    };
   }, [pathname]);
+
+  const connectToNotificationsWS = () => {
+    // Close existing connection if any
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.close();
+    }
+
+    const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+    const ws = new WebSocket(`ws://${backendUrl.replace(/^https?:\/\//, '')}/api/notifications/ws`);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      console.log("Navbar: Notifications WebSocket connected");
+      setWsConnected(true);
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const notification = JSON.parse(event.data);
+        
+        // Handle invitation notifications
+        if (notification.type === "invitation") {
+          console.log("Received invitation notification:", notification);
+          // Increment invitation count
+          setInvitationCount(prev => prev + 1);
+        }
+      } catch (err) {
+        console.error("Error parsing notification:", err);
+      }
+    };
+
+    ws.onerror = (error) => {
+      console.error("WebSocket error:", error);
+      setWsConnected(false);
+    };
+
+    ws.onclose = () => {
+      console.log("Notifications WebSocket closed");
+      setWsConnected(false);
+      
+      // Try to reconnect after a delay
+      setTimeout(() => {
+        if (document.visibilityState !== "hidden" && isLoggedIn) {
+          connectToNotificationsWS();
+        }
+      }, 3000);
+    };
+  };
 
   const fetchInvitations = async () => {
     try {
@@ -92,6 +159,15 @@ export default function Navbar() {
       console.error("Error logging out:", error);
     }
   };
+
+  const navigationItems = [
+    { name: "Home", href: "/", icon: <Home className="h-5 w-5" /> },
+    { name: "Profile", href: "/profile", icon: <User className="h-5 w-5" /> },
+    { name: "Friends", href: "/friends", icon: <Users className="h-5 w-5" /> },
+    { name: "Chats", href: "/chats", icon: <MessageSquare className="h-5 w-5" /> },
+    { name: "Improved Chat", href: "/chat/improved", icon: <MessageCircle className="h-5 w-5" /> },
+    // ... other items ...
+  ];
 
   if (loading) {
     return (
@@ -155,7 +231,7 @@ export default function Navbar() {
                 <Link
                   href="/chats"
                   className={`px-3 py-2 mx-2 rounded-md text-sm font-medium ${
-                  pathname === "/chats" || pathname.startsWith("/chats/")
+                  pathname.startsWith("/chats")
                     ? "bg-indigo-100 text-indigo-700"
                     : "text-gray-700 hover:bg-gray-100"
                   }`}

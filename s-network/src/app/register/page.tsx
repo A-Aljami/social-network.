@@ -67,9 +67,9 @@ export default function Register() {
       const backendUrl =
         process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
 
-      console.log("Sending registration to:", `${backendUrl}/api/register`);
+      console.log("Sending registration to:", `${backendUrl}/api/auth/register`);
 
-      const response = await fetch(`${backendUrl}/api/register`, {
+      const response = await fetch(`${backendUrl}/api/auth/register`, {
         method: "POST",
         body: data,
         credentials: "include",

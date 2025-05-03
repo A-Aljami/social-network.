@@ -595,3 +595,8 @@ func UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		"user":    user,
 	})
 }
+
+// GetStore returns the session store
+func GetStore() *sessions.CookieStore {
+	return store
+}

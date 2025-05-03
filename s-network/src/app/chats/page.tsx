@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Send, Loader2 } from 'lucide-react';
+import { Send, Loader2, Users, Globe, MessageSquare, X } from 'lucide-react';
 
 // Message interface
 interface Message {
@@ -12,18 +12,45 @@ interface Message {
   timestamp: string;
 }
 
+// Private Message interface
+interface PrivateMessage {
+  id?: number;
+  content: string;
+  sender_id: number;
+  recipient_id: number;
+  sender_name?: string;
+  timestamp: string;
+  is_read?: boolean;
+}
+
+// User interface
+interface User {
+  id: number;
+  first_name: string;
+  last_name: string;
+  nickname?: string;
+  email: string;
+}
+
 export default function Chat() {
   // State variables
   const [messages, setMessages] = useState<Message[]>([]);
+  const [privateMessages, setPrivateMessages] = useState<PrivateMessage[]>([]);
   const [newMessage, setNewMessage] = useState("");
   const [isConnected, setIsConnected] = useState(false);
+  const [isPrivateConnected, setIsPrivateConnected] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [userId, setUserId] = useState<number | null>(null);
   const [userName, setUserName] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  const [activeChat, setActiveChat] = useState<"global" | "private">("global");
+  const [selectedUser, setSelectedUser] = useState<User | null>(null);
+  const [users, setUsers] = useState<User[]>([]);
+  const [showUsersList, setShowUsersList] = useState(true);
 
   // Refs
   const wsRef = useRef<WebSocket | null>(null);
+  const privateWsRef = useRef<WebSocket | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const router = useRouter();
 
@@ -73,11 +100,93 @@ export default function Chat() {
       
       const data = await response.json();
       setMessages(data);
-      setIsLoading(false);
     } catch (err) {
       console.error("Error fetching chat history:", err);
       setError("Failed to load chat history");
-      setIsLoading(false);
+      setIsLoading(false); // Only set to false on error
+    }
+  };
+
+  // Fetch users list
+  const fetchUsers = useCallback(async () => {
+    try {
+      setIsLoading(true); // Set loading state while fetching
+      setError(null); // Clear any previous errors
+      
+      console.log("Fetching users, current user ID:", userId);
+      
+      const requestUrl = "http://localhost:8080/api/private-messages/users";
+      console.log("Fetching from URL:", requestUrl);
+      
+      // Try to fetch from backend
+      const response = await fetch(requestUrl, {
+        method: "GET",
+        credentials: "include",
+        headers: {
+          'Accept': 'application/json',
+          'Cache-Control': 'no-cache',
+          'Pragma': 'no-cache'
+        }
+      });
+      
+      console.log("Response status:", response.status);
+      
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error(`Error response (${response.status}):`, errorText);
+        throw new Error(`Error fetching users: ${response.status} - ${errorText}`);
+      }
+      
+      const data = await response.json();
+      console.log("Users data from API:", data);
+      
+      // Process the data from API
+      if (Array.isArray(data)) {
+        // Filter out the current user and handle empty/null fields
+        const filteredUsers = data
+          .filter((user: any) => user && user.id !== userId)
+          .map((user: any) => ({
+            id: user.id || 0,
+            first_name: user.first_name || "",
+            last_name: user.last_name || "",
+            nickname: user.nickname || "",
+            email: user.email || ""
+          }));
+        
+        console.log("Filtered users:", filteredUsers);
+        setUsers(filteredUsers);
+      } else {
+        console.error("Users data is not an array:", data);
+        setError("Invalid users data format");
+      }
+      
+      setIsLoading(false); // Finish loading after users are loaded
+    } catch (err) {
+      console.error("Error fetching or processing users:", err);
+      setError("Unable to load users. Backend server may be unavailable."); 
+      setUsers([]); // Set empty array instead of using fallback
+      setIsLoading(false); // Finish loading on error
+    }
+  }, [userId]);
+
+  // Fetch private conversation
+  const fetchPrivateConversation = async (userId: number) => {
+    if (!selectedUser) return;
+    
+    try {
+      const response = await fetch(`http://localhost:8080/api/private-messages/user/${selectedUser.id}`, {
+        credentials: "include",
+      });
+      
+      if (!response.ok) {
+        throw new Error(`Error fetching conversation: ${response.status}`);
+      }
+      
+      const data = await response.json();
+      setPrivateMessages(data);
+    } catch (err) {
+      console.error("Error fetching private conversation:", err);
+      setError("Failed to load conversation");
     }
   };
 
@@ -150,24 +259,119 @@ export default function Chat() {
     };
   }, [userId]);
 
+  // Connect to private WebSocket when a user is selected
+  useEffect(() => {
+    if (!userId || !selectedUser) return;
+    
+    // Fetch conversation history first
+    fetchPrivateConversation(selectedUser.id);
+
+    const connectPrivateWebSocket = () => {
+      console.log("Connecting to private WebSocket...");
+      
+      // Create WebSocket connection with the selected user ID
+      const ws = new WebSocket(`ws://localhost:8080/api/private-messages/ws?recipient_id=${selectedUser.id}`);
+
+      // Connection opened
+      ws.onopen = () => {
+        console.log("Private WebSocket connected");
+        setIsPrivateConnected(true);
+        setError(null);
+      };
+
+      // Listen for messages
+      ws.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data);
+          console.log("Private message received:", message);
+          
+          // Add message to state
+          setPrivateMessages(prev => [...prev, message]);
+        } catch (err) {
+          console.error("Error parsing private message:", err);
+        }
+      };
+
+      // Connection closed
+      ws.onclose = () => {
+        console.log("Private WebSocket disconnected");
+        setIsPrivateConnected(false);
+      };
+
+      // Connection error
+      ws.onerror = (error) => {
+        console.error("Private WebSocket error:", error);
+        setError("Private connection error");
+      };
+
+      // Store the WebSocket reference
+      privateWsRef.current = ws;
+    };
+
+    connectPrivateWebSocket();
+
+    // Clean up
+    return () => {
+      if (privateWsRef.current) {
+        privateWsRef.current.close();
+        setIsPrivateConnected(false);
+      }
+    };
+  }, [userId, selectedUser]);
+
   // Scroll to bottom when messages change
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [messages, privateMessages, activeChat]);
+
+  // Handle user selection
+  const handleUserSelect = (user: User) => {
+    setSelectedUser(user);
+    setActiveChat("private");
+    
+    // On mobile, hide users list after selection
+    if (window.innerWidth < 768) {
+      setShowUsersList(false);
+    }
+  };
+
+  // Toggle between global and private chat
+  const toggleChat = (chatType: "global" | "private") => {
+    setActiveChat(chatType);
+  };
 
   // Send message
   const handleSendMessage = (e: React.FormEvent) => {
     e.preventDefault();
     
-    if (!newMessage.trim() || !wsRef.current || !isConnected) return;
+    if (!newMessage.trim()) return;
     
-    // Create message object
-    const messageData = {
-      content: newMessage
-    };
-    
-    // Send message through WebSocket
-    wsRef.current.send(JSON.stringify(messageData));
+    if (activeChat === "global" && wsRef.current && isConnected) {
+      // Send global message
+      const messageData = {
+        content: newMessage
+      };
+      
+      wsRef.current.send(JSON.stringify(messageData));
+    } else if (activeChat === "private" && privateWsRef.current && isPrivateConnected && selectedUser) {
+      // Send private message
+      const messageData = {
+        content: newMessage,
+        recipient_id: selectedUser.id
+      };
+      
+      privateWsRef.current.send(JSON.stringify(messageData));
+      
+      // Optimistically add message to UI
+      const tempMessage: PrivateMessage = {
+        content: newMessage,
+        sender_id: userId!,
+        recipient_id: selectedUser.id,
+        timestamp: new Date().toISOString()
+      };
+      
+      setPrivateMessages(prev => [...prev, tempMessage]);
+    }
     
     // Clear input
     setNewMessage("");
@@ -177,6 +381,80 @@ export default function Chat() {
   const formatTime = (timestamp: string) => {
     const date = new Date(timestamp);
     return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  };
+
+  // Format user display name
+  const formatUserName = (user: User) => {
+    // Check if user exists
+    if (!user) return "Unknown User";
+    
+    // First and last name available
+    if (user.first_name && user.last_name) {
+      return `${user.first_name} ${user.last_name}`.trim();
+    } 
+    
+    // Only first name available
+    if (user.first_name && !user.last_name) {
+      return user.first_name;
+    }
+    
+    // Only last name available
+    if (!user.first_name && user.last_name) {
+      return user.last_name;
+    }
+    
+    // Use nickname if available
+    if (user.nickname) {
+      return user.nickname;
+    }
+    
+    // Fall back to email
+    if (user.email) {
+      return user.email;
+    }
+    
+    // Last resort
+    return "User #" + user.id;
+  };
+
+  // Toggle users list visibility (for mobile)
+  const toggleUsersList = () => {
+    setShowUsersList(!showUsersList);
+  };
+
+  // Fetch users list when userId changes
+  useEffect(() => {
+    if (userId) {
+      // Check auth status before fetching users
+      checkAuthStatus().then((isAuthenticated) => {
+        if (isAuthenticated) {
+          fetchUsers();
+        } else {
+          setError("Authentication failed. Please log in again.");
+          router.push("/login");
+        }
+      });
+    }
+  }, [userId, fetchUsers, router]);
+
+  // Check authentication status
+  const checkAuthStatus = async () => {
+    try {
+      const response = await fetch("http://localhost:8080/api/auth/check", {
+        credentials: "include",
+      });
+      
+      if (!response.ok) {
+        return false;
+      }
+      
+      const data = await response.json();
+      console.log("Auth check response:", data);
+      return data.authenticated === true;
+    } catch (err) {
+      console.error("Auth check error:", err);
+      return false;
+    }
   };
 
   // Loading state
@@ -189,128 +467,345 @@ export default function Chat() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 p-4">
-      <div className="max-w-3xl mx-auto bg-white rounded-lg shadow overflow-hidden">
-        {/* Header */}
-        <div className="border-b p-4 bg-blue-50 flex justify-between items-center">
-          <div>
-            <h1 className="text-xl font-semibold text-blue-800">Chat Room</h1>
-            {userName && (
-              <p className="text-sm text-blue-600">Welcome, {userName}!</p>
-            )}
-          </div>
-          <div className="text-sm">
-            {isConnected ? (
-              <span className="text-green-500 flex items-center">
-                <span className="h-2 w-2 rounded-full bg-green-500 mr-2"></span>
-                Connected
-              </span>
-            ) : (
-              <span className="text-red-500 flex items-center">
-                <span className="h-2 w-2 rounded-full bg-red-500 mr-2"></span>
-                Disconnected
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Error message */}
-        {error && (
-          <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative m-4">
-            <strong className="font-bold">Error: </strong>
-            <span className="block sm:inline">{error}</span>
-            <button 
-              className="absolute top-0 bottom-0 right-0 px-4 py-3"
-              onClick={() => setError(null)}
-            >
-              <span className="text-red-500 hover:text-red-800">×</span>
-            </button>
-          </div>
-        )}
-
-        {/* Messages */}
-        <div className="h-[calc(100vh-240px)] overflow-y-auto p-4 bg-gray-50">
-          {(!messages || messages.length === 0) ? (
-            <div className="flex items-center justify-center h-full text-gray-400">
-              No messages yet. Be the first to say hello!
-            </div>
-          ) : (
-            messages.map((message, index) => {
-              const isCurrentUser = message.sender_id === userId;
-              const isSystem = message.sender === "System";
-              
-              // System message
-              if (isSystem) {
-                return (
-                  <div key={`system-${index}`} className="text-center my-2">
-                    <span className="bg-gray-100 text-gray-500 text-xs px-2 py-1 rounded-full">
-                      {message.content}
-                      <span className="ml-2 text-gray-400">
-                        {formatTime(message.timestamp)}
-                      </span>
-                    </span>
-                  </div>
-                );
-              }
-              
-              // User message
-              return (
-                <div
-                  key={`msg-${index}`}
-                  className={`flex items-start mb-4 ${
-                    isCurrentUser ? "justify-end" : "justify-start"
-                  }`}
+    <div className="min-h-screen bg-gray-50 p-2 md:p-4">
+      <div className="max-w-6xl mx-auto bg-white rounded-lg shadow overflow-hidden">
+        <div className="flex h-[calc(100vh-2rem)]">
+          {/* Users list sidebar - hidden on mobile by default */}
+          <div className={`${showUsersList ? 'block' : 'hidden'} md:block w-full md:w-64 border-r bg-gray-50 overflow-y-auto`}>
+            <div className="p-4 border-b bg-blue-50">
+              <h2 className="text-lg font-semibold text-blue-800 flex items-center">
+                <Users className="h-5 w-5 mr-2" />
+                Users
+              </h2>
+              {/* Add a refresh button */}
+              <div className="flex justify-end">
+                <button 
+                  onClick={fetchUsers} 
+                  className="text-xs text-blue-600 hover:text-blue-800"
                 >
-                  {!isCurrentUser && (
-                    <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
-                      {message.sender.charAt(0).toUpperCase()}
-                    </div>
-                  )}
-                  <div
-                    className={`max-w-[70%] ${
-                      isCurrentUser
-                        ? "bg-blue-500 text-white rounded-tl-lg rounded-tr-lg rounded-bl-lg"
-                        : "bg-gray-200 text-gray-800 rounded-tl-lg rounded-tr-lg rounded-br-lg"
-                    } px-3 py-2 shadow-sm`}
+                  Refresh List
+                </button>
+              </div>
+            </div>
+            
+            <div className="p-2">
+              {users.length === 0 ? (
+                <div className="text-center text-gray-500 py-4">
+                  <p>No users found</p>
+                  <a 
+                    href="http://localhost:8080/api/dev/create-test-users" 
+                    target="_blank" 
+                    rel="noopener noreferrer"
+                    className="text-xs text-blue-600 hover:underline mt-2 inline-block"
                   >
-                    {!isCurrentUser && (
-                      <div className="font-semibold text-xs mb-1">{message.sender}</div>
-                    )}
-                    <div>{message.content}</div>
-                    <div
-                      className={`text-xs mt-1 ${
-                        isCurrentUser ? "text-blue-100" : "text-gray-500"
-                      }`}
-                    >
-                      {formatTime(message.timestamp)}
-                    </div>
+                    Create Test Users
+                  </a>
+                  {/* Debug info */}
+                  <div className="mt-3 text-xs text-left bg-gray-100 p-2 rounded">
+                    <p>Debug Info:</p>
+                    <p>Current user ID: {userId || 'Not set'}</p>
+                    <p>Is loading: {isLoading ? 'Yes' : 'No'}</p>
+                    <p>Error: {error || 'None'}</p>
                   </div>
                 </div>
-              );
-            })
-          )}
-          <div ref={messagesEndRef} />
-        </div>
+              ) : (
+                <ul>
+                  {users.map(user => (
+                    <li 
+                      key={user.id} 
+                      className={`p-2 rounded-md mb-1 cursor-pointer hover:bg-blue-50 transition-colors ${
+                        selectedUser?.id === user.id ? 'bg-blue-100' : ''
+                      }`}
+                      onClick={() => handleUserSelect(user)}
+                    >
+                      <div className="flex items-center justify-between w-full">
+                        <div className="flex items-center">
+                          <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
+                            {((user.first_name && user.first_name.charAt(0)) || 
+                             (user.last_name && user.last_name.charAt(0)) || 
+                             (user.email && user.email.charAt(0)) || 
+                             '#').toUpperCase()}
+                          </div>
+                          <div className="text-sm font-medium">{formatUserName(user)}</div>
+                        </div>
+                        
+                        {/* Add a tiny button to go to improved chat */}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation(); // Prevent triggering the parent onClick 
+                            router.push(`/chats/improved?userId=${user.id}`);
+                          }}
+                          className="text-xs px-1 py-0.5 bg-green-500 text-white rounded hover:bg-green-600"
+                        >
+                          Switch
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+          
+          {/* Chat area */}
+          <div className="flex-1 flex flex-col">
+            {/* Header */}
+            <div className="border-b p-3 bg-blue-50 flex justify-between items-center">
+              <div className="flex">
+                {/* Mobile toggle for users list */}
+                <button 
+                  className="md:hidden mr-2 p-1 rounded hover:bg-blue-100 text-blue-800"
+                  onClick={toggleUsersList}
+                >
+                  {showUsersList ? <X className="h-5 w-5" /> : <Users className="h-5 w-5" />}
+                </button>
+                
+                <div>
+                  <h1 className="text-xl font-semibold text-blue-800 flex items-center">
+                    {activeChat === "global" ? (
+                      <>
+                        <Globe className="h-5 w-5 mr-2" />
+                        Global Chat
+                      </>
+                    ) : (
+                      <>
+                        <MessageSquare className="h-5 w-5 mr-2" />
+                        {selectedUser ? formatUserName(selectedUser) : "Private Chat"}
+                      </>
+                    )}
+                  </h1>
+                  {userName && (
+                    <p className="text-sm text-blue-600">Welcome, {userName}!</p>
+                  )}
+                </div>
+              </div>
+              
+              <div className="flex items-center">
+                {/* Chat type toggle buttons */}
+                <button 
+                  className={`px-3 py-1 rounded-md mr-2 text-sm ${
+                    activeChat === "global" 
+                      ? "bg-blue-500 text-white" 
+                      : "bg-gray-200 text-gray-700 hover:bg-gray-300"
+                  }`}
+                  onClick={() => toggleChat("global")}
+                >
+                  <Globe className="h-4 w-4 inline mr-1" />
+                  Global
+                </button>
+                
+                <button 
+                  className={`px-3 py-1 rounded-md text-sm ${
+                    activeChat === "private" 
+                      ? "bg-blue-500 text-white" 
+                      : "bg-gray-200 text-gray-700 hover:bg-gray-300"
+                  }`}
+                  onClick={() => toggleChat("private")}
+                  disabled={!selectedUser}
+                >
+                  <MessageSquare className="h-4 w-4 inline mr-1" />
+                  Private
+                </button>
+                
+                {/* Add Improved Chat button */}
+                <button 
+                  className="px-3 py-1 rounded-md ml-2 text-sm bg-green-500 text-white hover:bg-green-600"
+                  onClick={() => router.push('/chats/improved')}
+                >
+                  Improved Chat
+                </button>
+                
+                {/* Connection status */}
+                <div className="text-sm ml-3">
+                  {activeChat === "global" ? (
+                    isConnected ? (
+                      <span className="text-green-500 flex items-center">
+                        <span className="h-2 w-2 rounded-full bg-green-500 mr-1"></span>
+                      </span>
+                    ) : (
+                      <span className="text-red-500 flex items-center">
+                        <span className="h-2 w-2 rounded-full bg-red-500 mr-1"></span>
+                      </span>
+                    )
+                  ) : (
+                    isPrivateConnected ? (
+                      <span className="text-green-500 flex items-center">
+                        <span className="h-2 w-2 rounded-full bg-green-500 mr-1"></span>
+                      </span>
+                    ) : (
+                      <span className="text-red-500 flex items-center">
+                        <span className="h-2 w-2 rounded-full bg-red-500 mr-1"></span>
+                      </span>
+                    )
+                  )}
+                </div>
+              </div>
+            </div>
 
-        {/* Message input */}
-        <div className="p-4 border-t">
-          <form onSubmit={handleSendMessage} className="flex gap-2">
-            <input
-              type="text"
-              value={newMessage}
-              onChange={(e) => setNewMessage(e.target.value)}
-              placeholder="Type your message..."
-              disabled={!isConnected}
-              className="flex-grow p-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <button
-              type="submit"
-              disabled={!isConnected || !newMessage.trim()}
-              className="bg-blue-500 text-white p-2 rounded-md hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-300 disabled:cursor-not-allowed"
-            >
-              <Send className="h-5 w-5" />
-            </button>
-          </form>
+            {/* Error message */}
+            {error && (
+              <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative m-4">
+                <strong className="font-bold">Error: </strong>
+                <span className="block sm:inline">{error}</span>
+                <button 
+                  className="absolute top-0 bottom-0 right-0 px-4 py-3"
+                  onClick={() => setError(null)}
+                >
+                  <span className="text-red-500 hover:text-red-800">×</span>
+                </button>
+              </div>
+            )}
+
+            {/* Messages Area */}
+            <div className="flex-1 overflow-y-auto p-4 bg-gray-50">
+              {activeChat === "global" ? (
+                // Global Chat Messages
+                (!messages || messages.length === 0) ? (
+                  <div className="flex items-center justify-center h-full text-gray-400">
+                    No messages yet. Be the first to say hello!
+                  </div>
+                ) : (
+                  messages.map((message, index) => {
+                    const isCurrentUser = message.sender_id === userId;
+                    const isSystem = message.sender === "System";
+                    
+                    // System message
+                    if (isSystem) {
+                      return (
+                        <div key={`system-${index}`} className="text-center my-2">
+                          <span className="bg-gray-100 text-gray-500 text-xs px-2 py-1 rounded-full">
+                            {message.content}
+                            <span className="ml-2 text-gray-400">
+                              {formatTime(message.timestamp)}
+                            </span>
+                          </span>
+                        </div>
+                      );
+                    }
+                    
+                    // User message
+                    return (
+                      <div
+                        key={`msg-${index}`}
+                        className={`flex items-start mb-4 ${
+                          isCurrentUser ? "justify-end" : "justify-start"
+                        }`}
+                      >
+                        {!isCurrentUser && (
+                          <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
+                            {message.sender.charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div
+                          className={`max-w-[70%] ${
+                            isCurrentUser
+                              ? "bg-blue-500 text-white rounded-tl-lg rounded-tr-lg rounded-bl-lg"
+                              : "bg-gray-200 text-gray-800 rounded-tl-lg rounded-tr-lg rounded-br-lg"
+                          } px-3 py-2 shadow-sm`}
+                        >
+                          {!isCurrentUser && (
+                            <div className="font-semibold text-xs mb-1">{message.sender}</div>
+                          )}
+                          <div>{message.content}</div>
+                          <div
+                            className={`text-xs mt-1 ${
+                              isCurrentUser ? "text-blue-100" : "text-gray-500"
+                            }`}
+                          >
+                            {formatTime(message.timestamp)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              ) : (
+                // Private Chat Messages
+                !selectedUser ? (
+                  <div className="flex items-center justify-center h-full text-gray-400">
+                    Select a user to start a private conversation
+                  </div>
+                ) : privateMessages.length === 0 ? (
+                  <div className="flex items-center justify-center h-full text-gray-400">
+                    No messages yet. Start a conversation with {formatUserName(selectedUser)}!
+                  </div>
+                ) : (
+                  privateMessages.map((message, index) => {
+                    const isCurrentUser = message.sender_id === userId;
+                    
+                    return (
+                      <div
+                        key={`private-msg-${index}`}
+                        className={`flex items-start mb-4 ${
+                          isCurrentUser ? "justify-end" : "justify-start"
+                        }`}
+                      >
+                        {!isCurrentUser && selectedUser && (
+                          <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
+                            {selectedUser && ((selectedUser.first_name && selectedUser.first_name.charAt(0)) || 
+                             (selectedUser.last_name && selectedUser.last_name.charAt(0)) || 
+                             (selectedUser.email && selectedUser.email.charAt(0)) || 
+                             '#').toUpperCase()}
+                          </div>
+                        )}
+                        <div
+                          className={`max-w-[70%] ${
+                            isCurrentUser
+                              ? "bg-blue-500 text-white rounded-tl-lg rounded-tr-lg rounded-bl-lg"
+                              : "bg-gray-200 text-gray-800 rounded-tl-lg rounded-tr-lg rounded-br-lg"
+                          } px-3 py-2 shadow-sm`}
+                        >
+                          <div>{message.content}</div>
+                          <div
+                            className={`text-xs mt-1 ${
+                              isCurrentUser ? "text-blue-100" : "text-gray-500"
+                            }`}
+                          >
+                            {message.timestamp ? formatTime(message.timestamp) : "Sending..."}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              )}
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* Message input */}
+            <div className="p-3 border-t">
+              <form onSubmit={handleSendMessage} className="flex gap-2">
+                <input
+                  type="text"
+                  value={newMessage}
+                  onChange={(e) => setNewMessage(e.target.value)}
+                  placeholder={
+                    activeChat === "global" 
+                      ? "Type your message to everyone..." 
+                      : selectedUser 
+                        ? `Type your message to ${formatUserName(selectedUser)}...` 
+                        : "Select a user first"
+                  }
+                  disabled={
+                    (activeChat === "global" && !isConnected) || 
+                    (activeChat === "private" && (!selectedUser || !isPrivateConnected))
+                  }
+                  className="flex-grow p-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <button
+                  type="submit"
+                  disabled={
+                    !newMessage.trim() || 
+                    (activeChat === "global" && !isConnected) || 
+                    (activeChat === "private" && (!selectedUser || !isPrivateConnected))
+                  }
+                  className="bg-blue-500 text-white p-2 rounded-md hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-300 disabled:cursor-not-allowed"
+                >
+                  <Send className="h-5 w-5" />
+                </button>
+              </form>
+            </div>
+          </div>
         </div>
       </div>
     </div>

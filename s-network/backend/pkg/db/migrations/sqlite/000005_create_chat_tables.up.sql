@@ -17,17 +17,42 @@ CREATE TABLE IF NOT EXISTS chat_participants (
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
--- Chat messages table
+-- Create chat messages table
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
     content TEXT NOT NULL,
-    sender_id INTEGER NOT NULL,
-    username TEXT NOT NULL,
-    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-    conversation_id INTEGER DEFAULT 1,
-    FOREIGN KEY (conversation_id) REFERENCES chat_conversations(id),
-    FOREIGN KEY (sender_id) REFERENCES users(id)
+    created_at DATETIME NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 );
+
+-- Create indexes for chat messages
+CREATE INDEX IF NOT EXISTS idx_chat_messages_user_id ON chat_messages (user_id);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_created_at ON chat_messages (created_at);
+
+-- Create private messages table
+CREATE TABLE IF NOT EXISTS private_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sender_id INTEGER NOT NULL,
+    recipient_id INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    created_at DATETIME NOT NULL,
+    is_read BOOLEAN NOT NULL DEFAULT 0,
+    FOREIGN KEY (sender_id) REFERENCES users (id) ON DELETE CASCADE,
+    FOREIGN KEY (recipient_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+-- Create indexes for private messages
+CREATE INDEX IF NOT EXISTS idx_private_messages_sender_id ON private_messages (sender_id);
+CREATE INDEX IF NOT EXISTS idx_private_messages_recipient_id ON private_messages (recipient_id);
+CREATE INDEX IF NOT EXISTS idx_private_messages_created_at ON private_messages (created_at);
+CREATE INDEX IF NOT EXISTS idx_private_messages_is_read ON private_messages (is_read);
+
+-- Add online status to users table if it doesn't exist
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_online BOOLEAN DEFAULT 0;
+
+-- Add last_active to users table if it doesn't exist
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active DATETIME;
 
 -- Create index for faster message retrieval
 CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation_id ON chat_messages(conversation_id);
