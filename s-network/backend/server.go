@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gorilla/mux"
 	"github.com/gorilla/sessions"
 
 	"s-network/backend/pkg/db/sqlite"
@@ -91,6 +91,55 @@ func errorMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// Helper function to check if a request method is allowed
+func isMethodAllowed(method string, allowedMethods []string) bool {
+	for _, m := range allowedMethods {
+		if method == m {
+			return true
+		}
+	}
+	return false
+}
+
+// Helper function to extract path parameters
+func extractPathParam(path, pattern string) string {
+	patternParts := strings.Split(pattern, "/")
+	pathParts := strings.Split(path, "/")
+	
+	if len(pathParts) != len(patternParts) {
+		return ""
+	}
+	
+	for i, part := range patternParts {
+		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
+			return pathParts[i]
+		}
+	}
+	return ""
+}
+
+// Auth middleware function
+func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		session, err := store.Get(r, "session")
+		if err != nil {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		// Check if user is authenticated
+		userID, ok := session.Values["user_id"]
+		if !ok {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		// Add user ID to request context
+		ctx := context.WithValue(r.Context(), "user_id", userID)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	}
+}
+
 func init() {
 	startTime := time.Now()
 	logger.Println("Starting initialization...")
@@ -161,21 +210,14 @@ func init() {
 	logger.Println("Setting up session store...")
 	store = sessions.NewCookieStore(sessionKey)
 
-	// In development, we don't need SameSite=None and Secure
-	isDev := true // Set to false in production
-
-	storeOptions := &sessions.Options{
+	// Configure session store options
+	store.Options = &sessions.Options{
 		Path:     "/",
 		MaxAge:   86400 * 7, // 7 days
 		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, // Changed from None to Lax for better security
+		Secure:   false, // Set to false for local development
 	}
-
-	if !isDev {
-		storeOptions.SameSite = http.SameSiteNoneMode
-		storeOptions.Secure = true
-	}
-
-	store.Options = storeOptions
 	logger.Printf("Session store setup completed in %v", time.Since(sessionStartTime))
 
 	// Initialize auth handlers
@@ -191,62 +233,220 @@ func main() {
 	startTime := time.Now()
 	logger.Println("Starting server setup...")
 
-	r := mux.NewRouter()
+	// Create a new ServeMux
+	router := http.NewServeMux()
 
-	// Apply middlewares globally - order matters!
-	// CORS middleware first
-	r.Use(corsMiddleware)
-	// Error handling middleware next
-	r.Use(errorMiddleware)
-	// Apply cookie configuration middleware
-	r.Use(middleware.CookieConfigMiddleware)
+	// Apply middlewares
+	handler := corsMiddleware(errorMiddleware(middleware.CookieConfigMiddleware(router)))
 
 	// Serve static files from the uploads directory
 	fs := http.FileServer(http.Dir("./uploads"))
-	r.PathPrefix("/uploads/").Handler(http.StripPrefix("/uploads/", fs))
+	router.Handle("/uploads/", http.StripPrefix("/uploads/", fs))
 
 	// Public routes
-	r.HandleFunc("/api/register", handlers.RegisterHandler).Methods("POST", "OPTIONS")
-	r.HandleFunc("/api/login", handlers.LoginHandler).Methods("POST", "OPTIONS")
-	r.HandleFunc("/api/auth/check", handlers.CheckAuth).Methods("GET", "OPTIONS")
+	router.HandleFunc("/api/register", func(w http.ResponseWriter, r *http.Request) {
+		if !isMethodAllowed(r.Method, []string{"POST", "OPTIONS"}) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handlers.RegisterHandler(w, r)
+	})
 
-	// User search endpoint - available without authentication
-	r.HandleFunc("/api/users/search", handlers.UserSearchHandler).Methods("GET", "OPTIONS")
-	r.HandleFunc("/api/users/{id}", handlers.GetUsersProfile).Methods("GET")
-	//r.HandleFunc("/api/posts", handlers.GetPostsByUserHandler).Methods("GET") // filter posts by ?userId=
-	//r.HandleFunc("/api/followers", handlers.GetFollowersHandler).Methods("GET")
+	router.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
+		if !isMethodAllowed(r.Method, []string{"POST", "OPTIONS"}) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handlers.LoginHandler(w, r)
+	})
+
+	router.HandleFunc("/api/auth/check", func(w http.ResponseWriter, r *http.Request) {
+		if !isMethodAllowed(r.Method, []string{"GET", "OPTIONS"}) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handlers.CheckAuth(w, r)
+	})
+
+	// User search endpoint
+	router.HandleFunc("/api/users/search", func(w http.ResponseWriter, r *http.Request) {
+		if !isMethodAllowed(r.Method, []string{"GET", "OPTIONS"}) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handlers.UserSearchHandler(w, r)
+	})
+
+	// User profile endpoint
+	router.HandleFunc("/api/users/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		// Extract user ID from path
+		userID := extractPathParam(r.URL.Path, "/api/users/{id}")
+		if userID == "" {
+			http.Error(w, "Invalid user ID", http.StatusBadRequest)
+			return
+		}
+		// Add user ID to request context
+		r = r.WithContext(context.WithValue(r.Context(), "userID", userID))
+		handlers.GetUsersProfile(w, r)
+	})
 
 	// Private routes (require authentication)
-	authRouter := r.PathPrefix("/api").Subrouter()
-	authRouter.Use(handlers.AuthMiddleware)
-	authRouter.HandleFunc("/profile", handlers.GetProfile).Methods("GET", "OPTIONS")
-	authRouter.HandleFunc("/profile/update", handlers.UpdateProfile).Methods("POST", "OPTIONS")
-	authRouter.HandleFunc("/logout", handlers.LogoutHandler).Methods("POST", "OPTIONS")
+	router.HandleFunc("/api/profile", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if !isMethodAllowed(r.Method, []string{"GET", "OPTIONS"}) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handlers.GetProfile(w, r)
+	}))
+
+	router.HandleFunc("/api/profile/update", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if !isMethodAllowed(r.Method, []string{"POST", "OPTIONS"}) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handlers.UpdateProfile(w, r)
+	}))
+
+	router.HandleFunc("/api/logout", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if !isMethodAllowed(r.Method, []string{"POST", "OPTIONS"}) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handlers.LogoutHandler(w, r)
+	}))
 
 	// Posts routes
-	authRouter.HandleFunc("/posts", handlers.GetPostsHandler).Methods("GET", "OPTIONS")
-	authRouter.HandleFunc("/posts", handlers.CreatePostHandler).Methods("POST", "OPTIONS")
-	authRouter.HandleFunc("/posts/{id}", handlers.GetPostHandler).Methods("GET", "OPTIONS")
-	authRouter.HandleFunc("/posts/{id}", handlers.DeletePostHandler).Methods("DELETE", "OPTIONS")
-	authRouter.HandleFunc("/posts/{id}/comments", handlers.AddCommentHandler).Methods("POST", "OPTIONS")
-	authRouter.HandleFunc("/posts/{id}/comments/{commentId}", handlers.DeleteCommentHandler).Methods("DELETE", "OPTIONS")
-	authRouter.HandleFunc("/posts/{id}/vote", handlers.VotePostHandler).Methods("POST", "OPTIONS")
-	authRouter.HandleFunc("/posts/{id}/comments/{commentId}/vote", handlers.VoteCommentHandler).Methods("POST", "OPTIONS")
-	authRouter.HandleFunc("/followers", handlers.GetUserFollowersHandler).Methods("GET", "OPTIONS")
+	router.HandleFunc("/api/posts", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if !isMethodAllowed(r.Method, []string{"GET", "POST", "OPTIONS"}) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		switch r.Method {
+		case "GET":
+			handlers.GetPostsHandler(w, r)
+		case "POST":
+			handlers.CreatePostHandler(w, r)
+		}
+	}))
+
+	// Combined handler for all /api/posts/ routes
+	router.HandleFunc("/api/posts/", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		// Extract the path after /api/posts/
+		path := strings.TrimPrefix(r.URL.Path, "/api/posts/")
+		parts := strings.Split(path, "/")
+
+		// Handle different subpaths
+		switch {
+		case len(parts) == 1 && parts[0] != "": // /api/posts/{id}
+			if !isMethodAllowed(r.Method, []string{"GET", "DELETE", "OPTIONS"}) {
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			postID := parts[0]
+			// Add post ID to request context
+			r = r.WithContext(context.WithValue(r.Context(), "postID", postID))
+			
+			switch r.Method {
+			case "GET":
+				handlers.GetPostHandler(w, r)
+			case "DELETE":
+				handlers.DeletePostHandler(w, r)
+			}
+
+		case len(parts) >= 2 && parts[1] == "comments": // /api/posts/{id}/comments
+			if !isMethodAllowed(r.Method, []string{"POST", "DELETE", "OPTIONS"}) {
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			postID := parts[0]
+			// Add post ID to request context
+			r = r.WithContext(context.WithValue(r.Context(), "postID", postID))
+			
+			if len(parts) > 2 && parts[2] != "" {
+				commentID := parts[2]
+				r = r.WithContext(context.WithValue(r.Context(), "commentID", commentID))
+				handlers.DeleteCommentHandler(w, r)
+			} else {
+				handlers.AddCommentHandler(w, r)
+			}
+
+		case len(parts) >= 2 && parts[1] == "vote": // /api/posts/{id}/vote
+			if !isMethodAllowed(r.Method, []string{"POST", "OPTIONS"}) {
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			postID := parts[0]
+			// Add post ID to request context
+			r = r.WithContext(context.WithValue(r.Context(), "postID", postID))
+			handlers.VotePostHandler(w, r)
+			
+		case len(parts) >= 3 && parts[1] == "comments" && parts[3] == "vote": // /api/posts/{id}/comments/{commentId}/vote
+			if !isMethodAllowed(r.Method, []string{"POST", "OPTIONS"}) {
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			postID := parts[0]
+			commentID := parts[2]
+			// Add post ID and comment ID to request context
+			r = r.WithContext(context.WithValue(r.Context(), "postID", postID))
+			r = r.WithContext(context.WithValue(r.Context(), "commentID", commentID))
+			handlers.VoteCommentHandler(w, r)
+
+		default:
+			http.Error(w, "Not Found", http.StatusNotFound)
+		}
+	}))
+
+	// Followers routes
+	router.HandleFunc("/api/followers", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if !isMethodAllowed(r.Method, []string{"GET", "OPTIONS"}) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handlers.GetUserFollowersHandler(w, r)
+	}))
 
 	// User data endpoint
-	authRouter.HandleFunc("/users/me", handlers.GetCurrentUserHandler).Methods("GET", "OPTIONS")
+	router.HandleFunc("/api/users/me", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if !isMethodAllowed(r.Method, []string{"GET", "OPTIONS"}) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		handlers.GetCurrentUserHandler(w, r)
+	}))
+
 	// Follow user endpoint
-	authRouter.HandleFunc("/follow/{id}", handlers.FollowUserHandler).Methods("POST", "OPTIONS")
+	router.HandleFunc("/api/follow/", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
+		if !isMethodAllowed(r.Method, []string{"POST", "OPTIONS"}) {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		// Extract user ID from path
+		userID := extractPathParam(r.URL.Path, "/api/follow/{id}")
+		if userID == "" {
+			http.Error(w, "Invalid user ID", http.StatusBadRequest)
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), "userID", userID))
+		handlers.FollowUserHandler(w, r)
+	}))
 
 	// 404 Handler for undefined routes
-	r.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{
-			"error":   "Not Found",
-			"message": "The requested endpoint does not exist",
-		})
+	router.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(w).Encode(map[string]string{
+				"error":   "Not Found",
+				"message": "The requested endpoint does not exist",
+			})
+			return
+		}
+		http.NotFound(w, r)
 	})
 
 	logger.Printf("Server setup completed in %v", time.Since(startTime))
@@ -254,7 +454,7 @@ func main() {
 	// Start server
 	port := 8080
 	fmt.Printf("Server running on http://localhost:%d\n", port)
-	if err := http.ListenAndServe(fmt.Sprintf(":%d", port), r); err != nil {
+	if err := http.ListenAndServe(fmt.Sprintf(":%d", port), handler); err != nil {
 		logger.Fatalf("Failed to start server: %v", err)
 	}
 }
