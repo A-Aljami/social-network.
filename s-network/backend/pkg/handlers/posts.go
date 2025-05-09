@@ -393,17 +393,32 @@ func AddCommentHandler(w http.ResponseWriter, r *http.Request) {
 
 // GetUserFollowersHandler retrieves followers for the authenticated user
 func GetUserFollowersHandler(w http.ResponseWriter, r *http.Request) {
-	// Get user ID from session
-	session, err := store.Get(r, "session")
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
+	// Try reading userId from query string
+	queryID := r.URL.Query().Get("userId")
 
-	userID, ok := session.Values["user_id"].(int)
-	if !ok {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
+	var userID int
+	var err error
+
+	if queryID != "" {
+		userID, err = strconv.Atoi(queryID)
+		if err != nil {
+			http.Error(w, "Invalid user ID", http.StatusBadRequest)
+			return
+		}
+	} else {
+		// fallback to session-based authenticated user
+		session, err := store.Get(r, "session")
+		if err != nil {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		var ok bool
+		userID, ok = session.Values["user_id"].(int)
+		if !ok {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
 	}
 
 	// Get followers from the database
@@ -420,8 +435,7 @@ func GetUserFollowersHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// //////////////////////////////////////////////////////////////////////////////////////////////////////////
-// GetUserFollowersHandler retrieves followers for the authenticated user
+// GetUserFollowingHandler retrieves following for the authenticated user
 func GetUserFollowingHandler(w http.ResponseWriter, r *http.Request) {
 	// Try reading userId from query string
 	queryID := r.URL.Query().Get("userId")
@@ -459,7 +473,7 @@ func GetUserFollowingHandler(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"followings": following,
+		"following": following,
 	})
 }
 
@@ -482,7 +496,7 @@ func FollowUserHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Get user ID to follow from request
 	vars := mux.Vars(r)
-	userIDStr, ok := vars["id"]
+	userIDStr, ok := vars["userId"]
 	if !ok {
 		http.Error(w, "User ID is required", http.StatusBadRequest)
 		return
@@ -510,7 +524,7 @@ func FollowUserHandler(w http.ResponseWriter, r *http.Request) {
 	// Return success response
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{
-		"message": "User followed successfully",
+		"message": "Successfully followed user",
 	})
 }
 

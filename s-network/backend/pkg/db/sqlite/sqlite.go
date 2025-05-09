@@ -590,10 +590,9 @@ func (db *DB) GetUserFollowers(userID int) ([]map[string]interface{}, error) {
 	return followers, nil
 }
 
-
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// GetUserFollowers returns the list of followers for a user
+// GetUserFollowing returns the list of following for a user
 func (db *DB) GetUserFollowing(userID int) ([]map[string]interface{}, error) {
 	// Check if followers table exists
 	var tableName string
@@ -628,17 +627,17 @@ func (db *DB) GetUserFollowing(userID int) ([]map[string]interface{}, error) {
 			return nil, err
 		}
 
-		follower := map[string]interface{}{
+		followingUser := map[string]interface{}{
 			"id":         id,
 			"first_name": firstName,
 			"last_name":  lastName,
 		}
 
 		if avatar.Valid {
-			follower["avatar"] = avatar.String
+			followingUser["avatar"] = avatar.String
 		}
 
-		following = append(following, follower) //appended follower even though its following (maybe wrong)
+		following = append(following, followingUser)
 	}
 
 	return following, nil
@@ -973,11 +972,11 @@ func (db *DB) SearchUsers(searchTerm string) ([]map[string]interface{}, error) {
 	exactTerm := strings.TrimPrefix(strings.TrimSuffix(searchTerm, "%"), "%")
 
 	rows, err := db.Query(
-		query, 
-		searchTerm, 
-		searchTerm, 
-		searchTerm, 
-		searchTerm, 
+		query,
+		searchTerm,
+		searchTerm,
+		searchTerm,
+		searchTerm,
 		searchTerm,
 		exactTerm,
 		exactTerm,
