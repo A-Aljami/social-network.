@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { CalendarDays, Clock, User, Plus, Trash2, Check, X, Loader2, Users, ChevronDown, ChevronUp, Bell } from 'lucide-react';
+import { CalendarDays, Clock, User, Plus, Trash2, Check, X, Loader2, Users, ChevronDown, ChevronUp, Bell } from '../../components/icons';
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 

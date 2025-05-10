@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Send, Loader2, Users, Globe, MessageSquare, X } from 'lucide-react';
+import { Send, Loader2, Users, Globe, MessageSquare, X, Check, CheckCheck, Bell } from '../components/icons';
 
 // Message interface
 interface Message {
@@ -21,6 +21,7 @@ interface PrivateMessage {
   sender_name?: string;
   timestamp: string;
   is_read?: boolean;
+  type?: string; // Add type field for message type
 }
 
 // User interface
@@ -47,6 +48,12 @@ export default function Chat() {
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [showUsersList, setShowUsersList] = useState(true);
+  const [typingUsers, setTypingUsers] = useState<{[key: number]: boolean}>({});
+  const [isTyping, setIsTyping] = useState(false);
+  const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // Add notification state
+  const [unreadMessages, setUnreadMessages] = useState<{[key: number]: number}>({});
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>("default");
 
   // Refs
   const wsRef = useRef<WebSocket | null>(null);
@@ -115,6 +122,13 @@ export default function Chat() {
       
       console.log("Fetching users, current user ID:", userId);
       
+      if (!userId) {
+        console.error("Cannot fetch users: User ID is not set");
+        setError("Authentication error. Please log in again.");
+        setIsLoading(false);
+        return;
+      }
+      
       const requestUrl = "http://localhost:8080/api/private-messages/users";
       console.log("Fetching from URL:", requestUrl);
       
@@ -132,9 +146,29 @@ export default function Chat() {
       console.log("Response status:", response.status);
       
       if (!response.ok) {
-        const errorText = await response.text();
-        console.error(`Error response (${response.status}):`, errorText);
-        throw new Error(`Error fetching users: ${response.status} - ${errorText}`);
+        let errorMessage = "Unable to load users. Backend server may be unavailable.";
+        try {
+          const errorText = await response.text();
+          console.error(`Error response (${response.status}):`, errorText);
+          if (errorText) {
+            // Try to parse as JSON
+            try {
+              const errorJson = JSON.parse(errorText);
+              if (errorJson.error) {
+                errorMessage = errorJson.error;
+              }
+            } catch (e) {
+              // If not JSON, use the text directly if it's not too long
+              if (errorText.length < 100) {
+                errorMessage = `Server error: ${errorText}`;
+              }
+            }
+          }
+        } catch (e) {
+          console.error("Error parsing error response:", e);
+        }
+        
+        throw new Error(errorMessage);
       }
       
       const data = await response.json();
@@ -163,7 +197,7 @@ export default function Chat() {
       setIsLoading(false); // Finish loading after users are loaded
     } catch (err) {
       console.error("Error fetching or processing users:", err);
-      setError("Unable to load users. Backend server may be unavailable."); 
+      setError(err instanceof Error ? err.message : "Unable to load users. Backend server may be unavailable."); 
       setUsers([]); // Set empty array instead of using fallback
       setIsLoading(false); // Finish loading on error
     }
@@ -174,6 +208,8 @@ export default function Chat() {
     if (!selectedUser) return;
     
     try {
+      setIsLoading(true); // Set loading state while fetching
+      
       const response = await fetch(`http://localhost:8080/api/private-messages/user/${selectedUser.id}`, {
         credentials: "include",
       });
@@ -183,11 +219,78 @@ export default function Chat() {
       }
       
       const data = await response.json();
-      setPrivateMessages(data);
+      
+      // Ensure data is an array before setting it
+      if (Array.isArray(data)) {
+        setPrivateMessages(data);
+        
+        // Mark messages as read
+        data.forEach((message: PrivateMessage) => {
+          if (message && message.recipient_id === userId && !message.is_read && message.id) {
+            sendReadReceipt(message.id, message.sender_id);
+          }
+        });
+      } else {
+        // If data is not an array, set empty array
+        console.error("Private conversation data is not an array:", data);
+        setPrivateMessages([]);
+      }
+      
+      setIsLoading(false); // Set loading to false after successful fetch
     } catch (err) {
       console.error("Error fetching private conversation:", err);
       setError("Failed to load conversation");
+      setPrivateMessages([]); // Set empty array on error
+      setIsLoading(false);
     }
+  };
+
+  // Send read receipt
+  const sendReadReceipt = (messageId: number, senderId: number) => {
+    if (!privateWsRef.current || !isPrivateConnected) return;
+    
+    try {
+      privateWsRef.current.send(JSON.stringify({
+        type: "read",
+        message: {
+          id: messageId,
+          sender_id: senderId
+        }
+      }));
+    } catch (err) {
+      console.error("Error sending read receipt:", err);
+    }
+  };
+
+  // Handle typing indicator
+  const handleTyping = () => {
+    if (!privateWsRef.current || !isPrivateConnected || !selectedUser) return;
+    
+    // Only send typing indicator if not already typing
+    if (!isTyping) {
+      setIsTyping(true);
+      
+      try {
+        privateWsRef.current.send(JSON.stringify({
+          type: "typing",
+          message: {
+            recipient_id: selectedUser.id
+          }
+        }));
+      } catch (err) {
+        console.error("Error sending typing indicator:", err);
+      }
+    }
+    
+    // Reset typing timeout
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+    }
+    
+    // Set timeout to stop typing indicator after 3 seconds
+    typingTimeoutRef.current = setTimeout(() => {
+      setIsTyping(false);
+    }, 3000);
   };
 
   // Connect to WebSocket when authenticated
@@ -213,16 +316,35 @@ export default function Chat() {
           const message = JSON.parse(event.data);
           console.log("Message received:", message);
           
+          // Handle ping message
+          if (message.type === "ping") {
+            // Respond with pong
+            ws.send(JSON.stringify({ type: "pong" }));
+            return;
+          }
+          
           // Add message to state if it's not already there
           setMessages(prev => {
             // Check if message already exists to avoid duplicates
+            // Use more reliable criteria to detect duplicates
             const exists = prev.some(m => 
               m.content === message.content && 
-              m.sender === message.sender && 
-              m.timestamp === message.timestamp
+              m.sender_id === message.sender_id &&
+              Math.abs(new Date(m.timestamp).getTime() - new Date(message.timestamp).getTime()) < 5000
             );
             
             if (exists) return prev;
+
+            // Avoid adding your own message again since we already added it when sent
+            if (message.sender_id === userId && 
+                prev.some(m => 
+                  m.content === message.content && 
+                  m.sender_id === userId &&
+                  Math.abs(new Date(m.timestamp).getTime() - new Date().getTime()) < 10000
+                )) {
+              return prev;
+            }
+            
             return [...prev, message];
           });
         } catch (err) {
@@ -247,14 +369,27 @@ export default function Chat() {
 
       // Store the WebSocket reference
       wsRef.current = ws;
+      
+      // Set up ping interval to keep connection alive
+      const pingInterval = setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "ping" }));
+        }
+      }, 30000); // Send ping every 30 seconds
+      
+      return () => clearInterval(pingInterval);
     };
 
-    connectWebSocket();
+    const wsConnection = connectWebSocket();
 
     // Clean up on unmount
     return () => {
       if (wsRef.current) {
         wsRef.current.close();
+      }
+      // Any additional cleanup from connectWebSocket
+      if (wsConnection && typeof wsConnection === 'function') {
+        wsConnection();
       }
     };
   }, [userId]);
@@ -269,55 +404,191 @@ export default function Chat() {
     const connectPrivateWebSocket = () => {
       console.log("Connecting to private WebSocket...");
       
-      // Create WebSocket connection with the selected user ID
-      const ws = new WebSocket(`ws://localhost:8080/api/private-messages/ws?recipient_id=${selectedUser.id}`);
-
-      // Connection opened
-      ws.onopen = () => {
-        console.log("Private WebSocket connected");
-        setIsPrivateConnected(true);
-        setError(null);
-      };
-
-      // Listen for messages
-      ws.onmessage = (event) => {
+      // Close existing connection if any
+      if (privateWsRef.current) {
         try {
-          const message = JSON.parse(event.data);
-          console.log("Private message received:", message);
-          
-          // Add message to state
-          setPrivateMessages(prev => [...prev, message]);
+          privateWsRef.current.close(1000, "Switching to new user");
         } catch (err) {
-          console.error("Error parsing private message:", err);
+          console.error("Error closing existing WebSocket:", err);
         }
-      };
-
-      // Connection closed
-      ws.onclose = () => {
-        console.log("Private WebSocket disconnected");
+        privateWsRef.current = null;
+      }
+      
+      try {
+        // Create WebSocket connection with the selected user ID
+        const ws = new WebSocket(`ws://localhost:8080/api/private-messages/ws?recipient_id=${selectedUser.id}`);
+        
+        // Connection opened
+        ws.onopen = () => {
+          console.log("Private WebSocket connected");
+          setIsPrivateConnected(true);
+          setError(null);
+        };
+        
+        // Listen for messages
+        ws.onmessage = (event) => {
+          try {
+            const message = JSON.parse(event.data);
+            console.log("Private message received:", message);
+            
+            // Handle ping message
+            if (message.type === "ping") {
+              // Respond with pong
+              ws.send(JSON.stringify({ type: "pong" }));
+              return;
+            }
+            
+            // Handle different message types
+            switch (message.type) {
+              case "text":
+                // Add message to state if it's not already there
+                setPrivateMessages(prev => {
+                  // First check by ID if available
+                  if (message.message && message.message.id) {
+                    const exists = prev.some(m => m.id === message.message.id);
+                    if (exists) return prev;
+                  }
+                  
+                  // Also check content, sender and approximate timestamp to avoid duplicates
+                  const exists = prev.some(m => 
+                    m.content === message.message.content && 
+                    m.sender_id === message.message.sender_id &&
+                    Math.abs(new Date(m.timestamp).getTime() - new Date(message.message.timestamp).getTime()) < 5000
+                  );
+                  
+                  if (exists) return prev;
+                  
+                  // Avoid adding your own message again since we already added it when sent
+                  if (message.message.sender_id === userId && 
+                      prev.some(m => 
+                        m.content === message.message.content && 
+                        m.sender_id === userId &&
+                        Math.abs(new Date(m.timestamp).getTime() - new Date().getTime()) < 10000
+                      )) {
+                    return prev;
+                  }
+                  
+                  // If message is from the other user, mark as read
+                  if (message.message && message.message.sender_id !== userId && message.message.id) {
+                    sendReadReceipt(message.message.id, message.message.sender_id);
+                    
+                    // Show notification and increment unread count if not the active chat
+                    if (activeChat !== "private" || selectedUser?.id !== message.message.sender_id) {
+                      // Find the sender in users list
+                      const sender = users.find(u => u.id === message.message.sender_id);
+                      const senderName = sender ? formatUserName(sender) : "Someone";
+                      
+                      // Show notification
+                      showNotification(senderName, message.message.content);
+                      
+                      // Increment unread count
+                      setUnreadMessages(prev => ({
+                        ...prev,
+                        [message.message.sender_id]: (prev[message.message.sender_id] || 0) + 1
+                      }));
+                    }
+                  }
+                  
+                  return [...prev, message.message];
+                });
+                break;
+                
+              case "read":
+                // Update read status of message
+                if (message.message && message.message.id) {
+                  setPrivateMessages(prev => 
+                    prev.map(m => 
+                      m.id === message.message.id ? { ...m, is_read: true } : m
+                    )
+                  );
+                }
+                break;
+                
+              case "typing":
+                // Update typing status
+                if (message.message && message.message.sender_id) {
+                  setTypingUsers(prev => ({
+                    ...prev,
+                    [message.message.sender_id]: true
+                  }));
+                  
+                  // Clear typing status after 3 seconds
+                  setTimeout(() => {
+                    setTypingUsers(prev => ({
+                      ...prev,
+                      [message.message.sender_id]: false
+                    }));
+                  }, 3000);
+                }
+                break;
+            }
+          } catch (err) {
+            console.error("Error parsing private message:", err);
+          }
+        };
+        
+        // Connection closed
+        ws.onclose = (event) => {
+          console.log("Private WebSocket disconnected", event.code, event.reason);
+          setIsPrivateConnected(false);
+          
+          // Try to reconnect after a delay if not closed intentionally
+          if (event.code !== 1000) {
+            setTimeout(connectPrivateWebSocket, 3000);
+          }
+        };
+        
+        // Connection error
+        ws.onerror = (error) => {
+          console.error("Private WebSocket error:", error);
+          setError("Private connection error");
+        };
+        
+        // Store the WebSocket reference
+        privateWsRef.current = ws;
+        
+        // Set up ping interval to keep connection alive
+        const pingInterval = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "ping" }));
+          }
+        }, 30000); // Send ping every 30 seconds
+        
+        return () => clearInterval(pingInterval);
+      } catch (err) {
+        console.error("Error creating private WebSocket:", err);
+        setError("Failed to connect to private chat");
         setIsPrivateConnected(false);
-      };
-
-      // Connection error
-      ws.onerror = (error) => {
-        console.error("Private WebSocket error:", error);
-        setError("Private connection error");
-      };
-
-      // Store the WebSocket reference
-      privateWsRef.current = ws;
+        return () => {}; // Return empty cleanup function
+      }
     };
-
-    connectPrivateWebSocket();
-
+    
+    const privateWsConnection = connectPrivateWebSocket();
+    
     // Clean up
     return () => {
       if (privateWsRef.current) {
-        privateWsRef.current.close();
+        try {
+          // Use code 1000 for normal closure
+          privateWsRef.current.close(1000, "User changed or component unmounted");
+        } catch (err) {
+          console.error("Error closing private WebSocket:", err);
+        }
+        privateWsRef.current = null;
         setIsPrivateConnected(false);
       }
+      
+      // Clear typing timeout
+      if (typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current);
+      }
+      
+      // Clean up ping interval
+      if (privateWsConnection && typeof privateWsConnection === 'function') {
+        privateWsConnection();
+      }
     };
-  }, [userId, selectedUser]);
+  }, [userId, selectedUser, activeChat, users]);
 
   // Scroll to bottom when messages change
   useEffect(() => {
@@ -328,6 +599,12 @@ export default function Chat() {
   const handleUserSelect = (user: User) => {
     setSelectedUser(user);
     setActiveChat("private");
+    
+    // Clear unread count for this user
+    setUnreadMessages(prev => ({
+      ...prev,
+      [user.id]: 0
+    }));
     
     // On mobile, hide users list after selection
     if (window.innerWidth < 768) {
@@ -352,29 +629,62 @@ export default function Chat() {
         content: newMessage
       };
       
-      wsRef.current.send(JSON.stringify(messageData));
+      try {
+        wsRef.current.send(JSON.stringify(messageData));
+        
+        // Optimistically add message to UI for better UX
+        const tempMessage: Message = {
+          content: newMessage,
+          sender: userName || "You",
+          sender_id: userId!,
+          timestamp: new Date().toISOString()
+        };
+        
+        setMessages(prev => [...prev, tempMessage]);
+      } catch (err) {
+        console.error("Error sending global message:", err);
+        setError("Failed to send message. Please try again.");
+      }
     } else if (activeChat === "private" && privateWsRef.current && isPrivateConnected && selectedUser) {
       // Send private message
       const messageData = {
-        content: newMessage,
-        recipient_id: selectedUser.id
+        type: "text",
+        message: {
+          content: newMessage,
+          recipient_id: selectedUser.id
+        }
       };
       
-      privateWsRef.current.send(JSON.stringify(messageData));
-      
-      // Optimistically add message to UI
-      const tempMessage: PrivateMessage = {
-        content: newMessage,
-        sender_id: userId!,
-        recipient_id: selectedUser.id,
-        timestamp: new Date().toISOString()
-      };
-      
-      setPrivateMessages(prev => [...prev, tempMessage]);
+      try {
+        privateWsRef.current.send(JSON.stringify(messageData));
+        
+        // Optimistically add message to UI
+        const tempMessage: PrivateMessage = {
+          content: newMessage,
+          sender_id: userId!,
+          recipient_id: selectedUser.id,
+          timestamp: new Date().toISOString(),
+          sender_name: userName || "You",
+          is_read: false
+        };
+        
+        setPrivateMessages(prev => [...prev, tempMessage]);
+      } catch (err) {
+        console.error("Error sending private message:", err);
+        setError("Failed to send private message. Please try again.");
+      }
+    } else if (!isConnected && activeChat === "global") {
+      setError("Not connected to chat server. Please wait or refresh the page.");
+    } else if (!isPrivateConnected && activeChat === "private") {
+      setError("Not connected to private chat. Please select a user again.");
     }
     
-    // Clear input
+    // Clear input and typing status
     setNewMessage("");
+    setIsTyping(false);
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+    }
   };
 
   // Format timestamp
@@ -457,6 +767,44 @@ export default function Chat() {
     }
   };
 
+  // Request notification permission
+  useEffect(() => {
+    const requestNotificationPermission = async () => {
+      if (typeof Notification !== 'undefined') {
+        try {
+          const permission = await Notification.requestPermission();
+          setNotificationPermission(permission);
+        } catch (err) {
+          console.error("Error requesting notification permission:", err);
+        }
+      }
+    };
+
+    requestNotificationPermission();
+  }, []);
+
+  // Show notification
+  const showNotification = (sender: string, message: string) => {
+    if (notificationPermission === "granted" && typeof Notification !== 'undefined') {
+      try {
+        const notification = new Notification("New message from " + sender, {
+          body: message,
+          icon: "/favicon.ico"
+        });
+
+        // Close notification after 5 seconds
+        setTimeout(() => notification.close(), 5000);
+
+        // Focus window when notification is clicked
+        notification.onclick = () => {
+          window.focus();
+        };
+      } catch (err) {
+        console.error("Error showing notification:", err);
+      }
+    }
+  };
+
   // Loading state
   if (isLoading) {
     return (
@@ -518,27 +866,19 @@ export default function Chat() {
                       }`}
                       onClick={() => handleUserSelect(user)}
                     >
-                      <div className="flex items-center justify-between w-full">
-                        <div className="flex items-center">
-                          <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
-                            {((user.first_name && user.first_name.charAt(0)) || 
-                             (user.last_name && user.last_name.charAt(0)) || 
-                             (user.email && user.email.charAt(0)) || 
-                             '#').toUpperCase()}
-                          </div>
-                          <div className="text-sm font-medium">{formatUserName(user)}</div>
+                      <div className="flex items-center w-full">
+                        <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
+                          {((user.first_name && user.first_name.charAt(0)) || 
+                           (user.last_name && user.last_name.charAt(0)) || 
+                           (user.email && user.email.charAt(0)) || 
+                           '#').toUpperCase()}
                         </div>
-                        
-                        {/* Add a tiny button to go to improved chat */}
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation(); // Prevent triggering the parent onClick 
-                            router.push(`/chats/improved?userId=${user.id}`);
-                          }}
-                          className="text-xs px-1 py-0.5 bg-green-500 text-white rounded hover:bg-green-600"
-                        >
-                          Switch
-                        </button>
+                        <div className="text-sm font-medium flex-grow">{formatUserName(user)}</div>
+                        {unreadMessages[user.id] > 0 && (
+                          <div className="bg-red-500 text-white rounded-full px-2 py-1 text-xs font-bold">
+                            {unreadMessages[user.id]}
+                          </div>
+                        )}
                       </div>
                     </li>
                   ))}
@@ -608,12 +948,12 @@ export default function Chat() {
                 </button>
                 
                 {/* Add Improved Chat button */}
-                <button 
+                {/* <button 
                   className="px-3 py-1 rounded-md ml-2 text-sm bg-green-500 text-white hover:bg-green-600"
                   onClick={() => router.push('/chats/improved')}
                 >
                   Improved Chat
-                </button>
+                </button> */}
                 
                 {/* Connection status */}
                 <div className="text-sm ml-3">
@@ -730,43 +1070,73 @@ export default function Chat() {
                     No messages yet. Start a conversation with {formatUserName(selectedUser)}!
                   </div>
                 ) : (
-                  privateMessages.map((message, index) => {
-                    const isCurrentUser = message.sender_id === userId;
-                    
-                    return (
-                      <div
-                        key={`private-msg-${index}`}
-                        className={`flex items-start mb-4 ${
-                          isCurrentUser ? "justify-end" : "justify-start"
-                        }`}
-                      >
-                        {!isCurrentUser && selectedUser && (
-                          <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
-                            {selectedUser && ((selectedUser.first_name && selectedUser.first_name.charAt(0)) || 
-                             (selectedUser.last_name && selectedUser.last_name.charAt(0)) || 
-                             (selectedUser.email && selectedUser.email.charAt(0)) || 
-                             '#').toUpperCase()}
-                          </div>
-                        )}
+                  <>
+                    {privateMessages.map((message, index) => {
+                      const isCurrentUser = message.sender_id === userId;
+                      
+                      return (
                         <div
-                          className={`max-w-[70%] ${
-                            isCurrentUser
-                              ? "bg-blue-500 text-white rounded-tl-lg rounded-tr-lg rounded-bl-lg"
-                              : "bg-gray-200 text-gray-800 rounded-tl-lg rounded-tr-lg rounded-br-lg"
-                          } px-3 py-2 shadow-sm`}
+                          key={`private-msg-${index}`}
+                          className={`flex items-start mb-4 ${
+                            isCurrentUser ? "justify-end" : "justify-start"
+                          }`}
                         >
-                          <div>{message.content}</div>
+                          {!isCurrentUser && selectedUser && (
+                            <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
+                              {selectedUser && ((selectedUser.first_name && selectedUser.first_name.charAt(0)) || 
+                               (selectedUser.last_name && selectedUser.last_name.charAt(0)) || 
+                               (selectedUser.email && selectedUser.email.charAt(0)) || 
+                               '#').toUpperCase()}
+                            </div>
+                          )}
                           <div
-                            className={`text-xs mt-1 ${
-                              isCurrentUser ? "text-blue-100" : "text-gray-500"
-                            }`}
+                            className={`max-w-[70%] ${
+                              isCurrentUser
+                                ? "bg-blue-500 text-white rounded-tl-lg rounded-tr-lg rounded-bl-lg"
+                                : "bg-gray-200 text-gray-800 rounded-tl-lg rounded-tr-lg rounded-br-lg"
+                            } px-3 py-2 shadow-sm`}
                           >
-                            {message.timestamp ? formatTime(message.timestamp) : "Sending..."}
+                            <div>{message.content}</div>
+                            <div
+                              className={`text-xs mt-1 flex items-center justify-between ${
+                                isCurrentUser ? "text-blue-100" : "text-gray-500"
+                              }`}
+                            >
+                              <span>{message.timestamp ? formatTime(message.timestamp) : "Sending..."}</span>
+                              {isCurrentUser && (
+                                <span className="ml-2">
+                                  {message.is_read ? (
+                                    <CheckCheck className="h-3 w-3 inline" />
+                                  ) : (
+                                    <Check className="h-3 w-3 inline" />
+                                  )}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    
+                    {/* Typing indicator */}
+                    {selectedUser && typingUsers[selectedUser.id] && (
+                      <div className="flex items-start mb-4 justify-start">
+                        <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
+                          {selectedUser && ((selectedUser.first_name && selectedUser.first_name.charAt(0)) || 
+                           (selectedUser.last_name && selectedUser.last_name.charAt(0)) || 
+                           (selectedUser.email && selectedUser.email.charAt(0)) || 
+                           '#').toUpperCase()}
+                        </div>
+                        <div className="bg-gray-200 text-gray-800 rounded-tl-lg rounded-tr-lg rounded-br-lg px-3 py-2 shadow-sm">
+                          <div className="flex space-x-1">
+                            <div className="w-2 h-2 bg-gray-500 rounded-full animate-bounce" style={{ animationDelay: "0ms" }}></div>
+                            <div className="w-2 h-2 bg-gray-500 rounded-full animate-bounce" style={{ animationDelay: "150ms" }}></div>
+                            <div className="w-2 h-2 bg-gray-500 rounded-full animate-bounce" style={{ animationDelay: "300ms" }}></div>
                           </div>
                         </div>
                       </div>
-                    );
-                  })
+                    )}
+                  </>
                 )
               )}
               <div ref={messagesEndRef} />
@@ -778,7 +1148,12 @@ export default function Chat() {
                 <input
                   type="text"
                   value={newMessage}
-                  onChange={(e) => setNewMessage(e.target.value)}
+                  onChange={(e) => {
+                    setNewMessage(e.target.value);
+                    if (activeChat === "private" && selectedUser) {
+                      handleTyping();
+                    }
+                  }}
                   placeholder={
                     activeChat === "global" 
                       ? "Type your message to everyone..." 

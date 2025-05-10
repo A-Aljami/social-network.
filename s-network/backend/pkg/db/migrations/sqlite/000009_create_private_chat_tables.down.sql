@@ -8,6 +8,10 @@ DROP TABLE IF EXISTS private_messages;
 -- Drop the followers table
 DROP TABLE IF EXISTS followers;
 
+-- Drop the typing_status table
+DROP TABLE IF EXISTS typing_status;
+
+-- Drop the private_messages table
 -- SQLite doesn't support dropping columns directly
 -- In a real application, you would need to:
 -- 1. Create a temporary table without the column

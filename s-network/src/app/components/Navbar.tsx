@@ -3,7 +3,7 @@
 import React, { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Bell, Home, User, Users, MessageSquare, MessageCircle } from "lucide-react";
+import { Bell, Home, User, Users, MessageSquare, MessageCircle } from "./icons";
 
 export default function Navbar() {
   const router = useRouter();

@@ -165,7 +165,7 @@ func init() {
 	handlers.InitPrivateMessages()
 
 	// Initialize improved private messaging
-	handlers.InitImprovedPrivateMessages()
+	// handlers.InitImprovedPrivateMessages()
 
 	// Log the initialization completion
 	log.Printf("Server initialization completed successfully")
@@ -180,7 +180,7 @@ func main() {
 	// Initialize notification system
 	handlers.InitNotifications()
 	// Initialize private messaging system
-	handlers.InitPrivateMessages()
+	// handlers.InitPrivateMessages() // Remove this duplicate call
 
 	// Apply middlewares globally - order matters!
 	// CORS middleware first
@@ -232,10 +232,17 @@ func main() {
 	r.HandleFunc("/api/ws", handlers.HandleWebSocket)
 	r.HandleFunc("/api/notifications/ws", handlers.HandleNotificationsWebSocket)
 	r.HandleFunc("/api/chat/private-messages/ws", handlers.HandlePrivateMessageWS)
-	r.HandleFunc("/api/chat/improved-messages/ws", handlers.HandleImprovedPrivateMessageWS)
+	// r.HandleFunc("/api/chat/improved-messages/ws", handlers.HandleImprovedPrivateMessageWS)
 
+	// WebSocket endpoint for private messages
+	r.HandleFunc("/api/private-messages/ws", handlers.HandlePrivateMessageWS)
+	// REST endpoints
+	r.HandleFunc("/api/private-messages/user/{id}", handlers.GetConversation).Methods("GET")
+	r.HandleFunc("/api/private-messages/conversation/{id}", handlers.GetConversation).Methods("GET") // Add this alias
+	r.HandleFunc("/api/private-messages/users", handlers.GetUserList).Methods("GET", "OPTIONS")
+	r.HandleFunc("/api/private-messages/conversations", handlers.GetConversationList).Methods("GET")
 	// Create a new route to ensure backward compatibility
-	r.HandleFunc("/api/improved-messages/ws", handlers.HandleImprovedPrivateMessageWS) // Add alternative route for client compatibility
+	// r.HandleFunc("/api/improved-messages/ws", handlers.HandleImprovedPrivateMessageWS) // Add alternative route for client compatibility
 
 	// Chat messages endpoint
 	r.HandleFunc("/api/chat/messages", handlers.GetChatMessages).Methods("GET", "OPTIONS")
@@ -258,11 +265,6 @@ func main() {
 	authRouter.HandleFunc("/chat/private-messages/users", handlers.GetUserList).Methods("GET", "OPTIONS")
 	authRouter.HandleFunc("/private-messages/users", handlers.GetUserList).Methods("GET", "OPTIONS") // Legacy route for compatibility
 
-	// Improved private message routes
-	authRouter.HandleFunc("/chat/improved-messages", handlers.HandleGetImprovedPrivateMessages).Methods("GET", "OPTIONS")
-	authRouter.HandleFunc("/chat/improved-messages/send", handlers.HandleSendImprovedPrivateMessage).Methods("POST", "OPTIONS")
-	authRouter.HandleFunc("/chat/improved-messages/read/{id:[0-9]+}", handlers.HandleMarkMessageRead).Methods("POST", "OPTIONS")
-
 	// Group routes
 	authRouter.HandleFunc("/group", handlers.GetGroups).Methods("GET", "OPTIONS")
 	authRouter.HandleFunc("/group", handlers.CreateGroup).Methods("POST", "OPTIONS")
@@ -282,7 +284,7 @@ func main() {
 	authRouter.HandleFunc("/group/{id:[0-9]+}/messages", handlers.GetGroupMessages).Methods("GET", "OPTIONS")
 
 	// Add a public route for the improved private messages
-	r.HandleFunc("/api/public/improved-messages", handlers.HandleGetImprovedPrivateMessages).Methods("GET", "OPTIONS")
+	// r.HandleFunc("/api/public/improved-messages", handlers.HandleGetImprovedPrivateMessages).Methods("GET", "OPTIONS")
 
 	// 404 Handler for undefined routes
 	r.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

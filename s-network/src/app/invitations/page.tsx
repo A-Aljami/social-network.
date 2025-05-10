@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, CheckCircle, XCircle, Bell } from "lucide-react";
+import { Loader2, CheckCircle, XCircle, Bell } from "../components/icons";
 import Link from "next/link";
 
 interface Invitation {

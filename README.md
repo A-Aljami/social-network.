@@ -8,7 +8,7 @@
   - [x] public chat
   - [x] chat
   - [x] privat chat
-  - [x] emojes
+  - [ ] emojes
 
 - [x] group
 

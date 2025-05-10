@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { useRouter, useParams } from "next/navigation";
-import { UserPlus, Users, LogOut, Loader2, User, Send, MessageSquare, Calendar, FileText, Smile } from "lucide-react";
+import { UserPlus, Users, LogOut, Loader2, User, Send, MessageSquare, Calendar, FileText, Smile } from "../../components/icons";
 import Link from "next/link";
 import dynamic from 'next/dynamic';
 
