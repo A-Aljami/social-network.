@@ -44,14 +44,77 @@ export default function ProfileViewOnly({ userId }: ProfileViewOnlyProps) {
   const [followers, setFollowers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-
+  const [currentUserId, setCurrentUserId] = useState<number | null>(null);
   const [following, setFollowing] = useState<any[]>([]);
+  const [isFollowing, setIsFollowing] = useState(false);
   const [showFollowersPopup, setShowFollowersPopup] = useState(false);
   const [showFollowingPopup, setShowFollowingPopup] = useState(false);
+
+  const refreshFollowers = async () => {
+    try {
+      // Fetch followers for the viewed profile
+      const fRes = await fetch(`/api/followers?userId=${userId}`, {
+        credentials: "include",
+      });
+      if (!fRes.ok) throw new Error("Failed to load followers");
+      const fJson = await fRes.json();
+      setFollowers(fJson.followers || []);
+
+      // Fetch following for the viewed profile
+      const flRes = await fetch(`/api/following?userId=${userId}`, {
+        credentials: "include",
+      });
+      if (!flRes.ok) throw new Error("Failed to load following");
+      const flJson = await flRes.json();
+      setFollowing(flJson.following || []);
+    } catch (err) {
+      console.error("Error refreshing followers:", err);
+    }
+  };
+
+  const checkFollowingStatus = async () => {
+    try {
+      const res = await fetch(`/api/following?userId=${currentUserId}`, {
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error("Failed to check following status");
+      const data = await res.json();
+      const isFollowingUser = data.following.some((f: any) => f.id === userId);
+      setIsFollowing(isFollowingUser);
+    } catch (err) {
+      console.error("Error checking following status:", err);
+    }
+  };
+
+  const handleFollow = async () => {
+    try {
+      const endpoint = isFollowing ? `/api/unfollow/${userId}` : `/api/follow/${userId}`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error(isFollowing ? "Failed to unfollow user" : "Failed to follow user");
+      setIsFollowing(!isFollowing);
+      await refreshFollowers(); // Refresh both followers and following lists
+    } catch (err) {
+      console.error("Error following/unfollowing user:", err);
+    }
+  };
 
   useEffect(() => {
     async function loadData() {
       try {
+        // Get current user ID
+        const meRes = await fetch('/api/users/me', {
+          credentials: "include",
+        });
+        if (meRes.ok) {
+          const meData = await meRes.json();
+          setCurrentUserId(meData.id);
+          // After setting currentUserId, check following status
+          await checkFollowingStatus();
+        }
+
         // 1) Fetch user data
         const uRes = await fetch(`/api/users/${userId}`, {
           credentials: "include",
@@ -73,32 +136,15 @@ export default function ProfileViewOnly({ userId }: ProfileViewOnlyProps) {
         setPosts(userPosts);
 
         // 3) Fetch followers list
-        const fRes = await fetch(`/api/followers?userId=${userId}`, {
-          credentials: "include",
-        });
-        if (!fRes.ok) throw new Error("Failed to load followers");
-        const fJson = await fRes.json();
-        setFollowers(fJson.followers || []);
+        await refreshFollowers();
       } catch (err: any) {
         console.error(err);
         setError(err.message || "Something went wrong");
       } finally {
         setLoading(false);
       }
-      //////////////////////////////////////////////////
-
-      // 4) Fetch following list
-      //change fl to something better named
-
-      const flRes = await fetch(`/api/following?userId=${userId}`, {
-        credentials: "include",
-      });
-      if (!flRes.ok) throw new Error("Failed to load following");
-      const flJson = await flRes.json();
-      setFollowing(flJson.followings || []);
     }
 
-    /////////////////////////////////////////////////////////////////
     loadData();
   }, [userId]);
 
@@ -110,6 +156,8 @@ export default function ProfileViewOnly({ userId }: ProfileViewOnlyProps) {
         <button onClick={() => router.back()}>Go back</button>
       </div>
     );
+
+  const isOwnProfile = currentUserId === userId;
 
   return (
     <div className="min-h-screen bg-gray-100 p-6">
@@ -147,6 +195,21 @@ export default function ProfileViewOnly({ userId }: ProfileViewOnlyProps) {
                 <p className="mt-2 text-gray-700">{user.about_me}</p>
               )}
             </div>
+            {!isOwnProfile && (
+              <div className="ml-auto">
+                <button 
+                  id="follow" 
+                  className={`px-4 py-2 rounded-md ${
+                    isFollowing 
+                      ? "bg-gray-200 text-gray-700 hover:bg-gray-300" 
+                      : "bg-indigo-600 text-white hover:bg-indigo-700"
+                  }`}
+                  onClick={handleFollow}
+                >
+                  {isFollowing ? "Unfollow" : "Follow"}
+                </button>
+              </div>
+            )}
           </div>
           <div>
             <div className="mt-6 grid grid-cols-3 gap-4 border-t border-gray-200 pt-6">
