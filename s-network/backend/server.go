@@ -239,6 +239,8 @@ func main() {
 	authRouter.HandleFunc("/users/me", handlers.GetCurrentUserHandler).Methods("GET", "OPTIONS")
 	// Follow user endpoint
 	authRouter.HandleFunc("/follow/{userId}", handlers.FollowUserHandler).Methods("POST", "OPTIONS")
+	// Unfollow user endpoint
+	authRouter.HandleFunc("/unfollow/{userId}", handlers.UnfollowUserHandler).Methods("POST", "OPTIONS")
 
 	// 404 Handler for undefined routes
 	r.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

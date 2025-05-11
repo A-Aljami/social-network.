@@ -694,6 +694,37 @@ func (db *DB) FollowUser(followerID, followingID int) error {
 	return nil
 }
 
+// UnfollowUser removes a follower relationship between two users
+func (db *DB) UnfollowUser(followerID, followingID int) error {
+	// Check if followers table exists
+	var tableName string
+	err := db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='followers'").Scan(&tableName)
+	if err != nil {
+		return fmt.Errorf("followers table does not exist")
+	}
+
+	// Check if the follow relationship exists
+	var exists bool
+	err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM followers WHERE follower_id = ? AND following_id = ?)",
+		followerID, followingID).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("failed to check follow relationship: %w", err)
+	}
+
+	if !exists {
+		return fmt.Errorf("not following this user")
+	}
+
+	// Remove the follow relationship
+	_, err = db.Exec("DELETE FROM followers WHERE follower_id = ? AND following_id = ?",
+		followerID, followingID)
+	if err != nil {
+		return fmt.Errorf("failed to unfollow user: %w", err)
+	}
+
+	return nil
+}
+
 // DeletePost removes a post and its associated comments from the database
 func (db *DB) DeletePost(postID int64) error {
 	// Start a transaction to ensure data consistency

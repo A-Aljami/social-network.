@@ -111,7 +111,7 @@ export default function ProfileViewOnly({ userId }: ProfileViewOnlyProps) {
       console.error("Error following/unfollowing user:", err);
     }
   };
-  
+   
 
   useEffect(() => {
     async function loadData() {
