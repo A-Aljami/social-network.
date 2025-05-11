@@ -88,18 +88,30 @@ export default function ProfileViewOnly({ userId }: ProfileViewOnlyProps) {
 
   const handleFollow = async () => {
     try {
+      // Determine the correct endpoint based on the current following status
       const endpoint = isFollowing ? `/api/unfollow/${userId}` : `/api/follow/${userId}`;
+      
+      // Make the API call to follow or unfollow
       const res = await fetch(endpoint, {
         method: "POST",
         credentials: "include",
       });
-      if (!res.ok) throw new Error(isFollowing ? "Failed to unfollow user" : "Failed to follow user");
-      setIsFollowing(!isFollowing);
-      await refreshFollowers(); // Refresh both followers and following lists
+  
+      // Check for any errors from the server
+      if (!res.ok) {
+        throw new Error(isFollowing ? "Failed to unfollow user" : "Failed to follow user");
+      }
+  
+      // Toggle the follow state only if the request was successful
+      setIsFollowing((prev) => !prev);
+  
+      // Refresh the list of followers and following to update the UI
+      await refreshFollowers();
     } catch (err) {
       console.error("Error following/unfollowing user:", err);
     }
   };
+  
 
   useEffect(() => {
     async function loadData() {
@@ -199,10 +211,10 @@ export default function ProfileViewOnly({ userId }: ProfileViewOnlyProps) {
               <div className="ml-auto">
                 <button 
                   id="follow" 
-                  className={`px-4 py-2 rounded-md ${
+                  className={`px-4 py-2 rounded-md font-semibold transition-colors ${
                     isFollowing 
-                      ? "bg-gray-200 text-gray-700 hover:bg-gray-300" 
-                      : "bg-indigo-600 text-white hover:bg-indigo-700"
+                      ? "bg-red-500 hover:bg-red-600 text-white" 
+                      : "bg-blue-500 hover:bg-blue-600 text-white"
                   }`}
                   onClick={handleFollow}
                 >
