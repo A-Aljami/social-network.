@@ -51,6 +51,7 @@ export default function Chat() {
   const [typingUsers, setTypingUsers] = useState<{[key: number]: boolean}>({});
   const [isTyping, setIsTyping] = useState(false);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const historyTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   // Add notification state
   const [unreadMessages, setUnreadMessages] = useState<{[key: number]: number}>({});
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>("default");
@@ -398,8 +399,9 @@ export default function Chat() {
   useEffect(() => {
     if (!userId || !selectedUser) return;
     
-    // Fetch conversation history first
-    fetchPrivateConversation(selectedUser.id);
+    // We no longer need to fetch conversation history here
+    // as it will be sent through the WebSocket connection
+    // fetchPrivateConversation(selectedUser.id);
 
     const connectPrivateWebSocket = () => {
       console.log("Connecting to private WebSocket...");
@@ -423,6 +425,24 @@ export default function Chat() {
           console.log("Private WebSocket connected");
           setIsPrivateConnected(true);
           setError(null);
+          
+          // Clear previous messages while waiting for history
+          setPrivateMessages([]);
+          setIsLoading(true);
+          
+          // Set a timeout to stop loading if history isn't received
+          const historyTimeout = setTimeout(() => {
+            setIsLoading(false);
+            // If we still don't have messages, try the old method as fallback
+            if (privateMessages.length === 0) {
+              console.log("History not received via WebSocket, falling back to API call");
+              fetchPrivateConversation(selectedUser.id);
+            }
+          }, 5000); // 5 second timeout
+          
+          // Store the timeout ID so we can clear it when history is received
+          // We'll use a ref to store it
+          historyTimeoutRef.current = historyTimeout;
         };
         
         // Listen for messages
@@ -440,9 +460,78 @@ export default function Chat() {
             
             // Handle different message types
             switch (message.type) {
+              case "history":
+                // Handle conversation history
+                if (Array.isArray(message.messages)) {
+                  console.log("Received conversation history:", message.messages.length, "messages");
+                  
+                  // Clear the history timeout since we received the data
+                  if (historyTimeoutRef.current) {
+                    clearTimeout(historyTimeoutRef.current);
+                    historyTimeoutRef.current = null;
+                  }
+                  
+                  // Filter messages to ensure they belong to the current conversation
+                  const filteredMessages = message.messages.filter(msg => 
+                    (msg.sender_id === userId && msg.recipient_id === selectedUser?.id) || 
+                    (msg.sender_id === selectedUser?.id && msg.recipient_id === userId)
+                  );
+                  
+                  console.log("Filtered conversation history:", filteredMessages.length, "messages");
+                  
+                  setPrivateMessages(filteredMessages);
+                  setIsLoading(false); // Set loading to false after receiving history
+                  
+                  // Mark messages as read on the client side
+                  filteredMessages.forEach((msg: PrivateMessage) => {
+                    if (msg && msg.recipient_id === userId && !msg.is_read && msg.id) {
+                      // No need to send read receipt as backend already marked them as read
+                      // Just update the UI state
+                      setPrivateMessages(prev => 
+                        prev.map(m => 
+                          m.id === msg.id ? { ...m, is_read: true } : m
+                        )
+                      );
+                    }
+                  });
+                } else {
+                  setIsLoading(false); // Also set loading to false if no messages
+                }
+                break;
+                
               case "text":
                 // Add message to state if it's not already there
                 setPrivateMessages(prev => {
+                  // First check if this message belongs to the current conversation
+                  if (message.message) {
+                    const isForCurrentConversation = 
+                      (message.message.sender_id === userId && message.message.recipient_id === selectedUser?.id) ||
+                      (message.message.sender_id === selectedUser?.id && message.message.recipient_id === userId);
+                      
+                    if (!isForCurrentConversation) {
+                      console.log("Message not for current conversation, ignoring in UI");
+                      
+                      // If it's a message from another user, show notification and update unread count
+                      if (message.message.sender_id !== userId && message.message.recipient_id === userId) {
+                        // Find the sender in users list
+                        const sender = users.find(u => u.id === message.message.sender_id);
+                        const senderName = sender ? formatUserName(sender) : "Someone";
+                        
+                        // Show notification
+                        showNotification(senderName, message.message.content);
+                        
+                        // Increment unread count
+                        setUnreadMessages(prev => ({
+                          ...prev,
+                          [message.message.sender_id]: (prev[message.message.sender_id] || 0) + 1
+                        }));
+                      }
+                      
+                      // Don't add to current conversation
+                      return prev;
+                    }
+                  }
+                  
                   // First check by ID if available
                   if (message.message && message.message.id) {
                     const exists = prev.some(m => m.id === message.message.id);
@@ -471,22 +560,6 @@ export default function Chat() {
                   // If message is from the other user, mark as read
                   if (message.message && message.message.sender_id !== userId && message.message.id) {
                     sendReadReceipt(message.message.id, message.message.sender_id);
-                    
-                    // Show notification and increment unread count if not the active chat
-                    if (activeChat !== "private" || selectedUser?.id !== message.message.sender_id) {
-                      // Find the sender in users list
-                      const sender = users.find(u => u.id === message.message.sender_id);
-                      const senderName = sender ? formatUserName(sender) : "Someone";
-                      
-                      // Show notification
-                      showNotification(senderName, message.message.content);
-                      
-                      // Increment unread count
-                      setUnreadMessages(prev => ({
-                        ...prev,
-                        [message.message.sender_id]: (prev[message.message.sender_id] || 0) + 1
-                      }));
-                    }
                   }
                   
                   return [...prev, message.message];
@@ -496,29 +569,41 @@ export default function Chat() {
               case "read":
                 // Update read status of message
                 if (message.message && message.message.id) {
-                  setPrivateMessages(prev => 
-                    prev.map(m => 
-                      m.id === message.message.id ? { ...m, is_read: true } : m
-                    )
-                  );
+                  // Only update read status for messages in the current conversation
+                  const isForCurrentConversation = selectedUser && message.message.sender_id === userId;
+                  
+                  if (isForCurrentConversation) {
+                    setPrivateMessages(prev => 
+                      prev.map(m => 
+                        m.id === message.message.id ? { ...m, is_read: true } : m
+                      )
+                    );
+                  }
                 }
                 break;
                 
               case "typing":
                 // Update typing status
                 if (message.message && message.message.sender_id) {
-                  setTypingUsers(prev => ({
-                    ...prev,
-                    [message.message.sender_id]: true
-                  }));
+                  // Only update typing status for the current conversation
+                  const isForCurrentConversation = 
+                    selectedUser && message.message.sender_id === selectedUser.id && 
+                    message.message.recipient_id === userId;
                   
-                  // Clear typing status after 3 seconds
-                  setTimeout(() => {
+                  if (isForCurrentConversation) {
                     setTypingUsers(prev => ({
                       ...prev,
-                      [message.message.sender_id]: false
+                      [message.message.sender_id]: true
                     }));
-                  }, 3000);
+                    
+                    // Clear typing status after 3 seconds
+                    setTimeout(() => {
+                      setTypingUsers(prev => ({
+                        ...prev,
+                        [message.message.sender_id]: false
+                      }));
+                    }, 3000);
+                  }
                 }
                 break;
             }
@@ -559,7 +644,6 @@ export default function Chat() {
         console.error("Error creating private WebSocket:", err);
         setError("Failed to connect to private chat");
         setIsPrivateConnected(false);
-        return () => {}; // Return empty cleanup function
       }
     };
     
@@ -581,6 +665,12 @@ export default function Chat() {
       // Clear typing timeout
       if (typingTimeoutRef.current) {
         clearTimeout(typingTimeoutRef.current);
+      }
+      
+      // Clear history timeout
+      if (historyTimeoutRef.current) {
+        clearTimeout(historyTimeoutRef.current);
+        historyTimeoutRef.current = null;
       }
       
       // Clean up ping interval

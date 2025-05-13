@@ -118,6 +118,19 @@ func HandlePrivateMessageWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Get recipient ID from query parameter
+	recipientIDStr := r.URL.Query().Get("recipient_id")
+	var recipientID int64
+	if recipientIDStr != "" {
+		recipientID, err = strconv.ParseInt(recipientIDStr, 10, 64)
+		if err != nil {
+			log.Printf("Invalid recipient_id: %v", err)
+			http.Error(w, "Invalid recipient ID", http.StatusBadRequest)
+			return
+		}
+		log.Printf("Private chat connection established from user %d to recipient %d", userID, recipientID)
+	}
+
 	// Upgrade HTTP connection to WebSocket
 	conn, err := privateUpgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -140,6 +153,40 @@ func HandlePrivateMessageWS(w http.ResponseWriter, r *http.Request) {
 		conn.Close()
 		log.Printf("User %d disconnected from private messaging", userID)
 	}()
+
+	// If we have a recipient ID, send the conversation history
+	if recipientID > 0 {
+		// Get conversation history
+		messages, err := getConversationHistory(userID, recipientID)
+		if err != nil {
+			log.Printf("Error getting conversation history: %v", err)
+		} else {
+			// Send history to the user
+			historyMsg := WebSocketPrivateMessage{
+				Type:     MessageTypeHistory,
+				Messages: messages,
+			}
+
+			data, err := json.Marshal(historyMsg)
+			if err != nil {
+				log.Printf("Error marshaling history message: %v", err)
+			} else {
+				if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
+					log.Printf("Error sending history to user %d: %v", userID, err)
+				}
+			}
+
+			// Mark messages as read
+			for _, msg := range messages {
+				if msg.RecipientID == userID && !msg.IsRead {
+					err := markMessageAsRead(msg.ID)
+					if err != nil {
+						log.Printf("Error marking message as read: %v", err)
+					}
+				}
+			}
+		}
+	}
 
 	// Handle incoming messages
 	for {
