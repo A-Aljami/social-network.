@@ -44,5 +44,5 @@ next-env.d.ts
 !s-network/backend/pkg/
 
 # cursor
-/rules
+.cursor/rules
 /.cursor/
