@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -449,13 +450,25 @@ func getAllUsers(currentUserID int64) ([]map[string]interface{}, error) {
 	log.Printf("getAllUsers called for user ID: %d", currentUserID)
 
 	query := `
-		SELECT id, email, first_name, last_name, nickname, avatar
-		FROM users
-		WHERE id != ?
+		SELECT 
+			u.id, 
+			u.email, 
+			u.first_name, 
+			u.last_name, 
+			u.nickname, 
+			u.avatar,
+			(SELECT COUNT(*) FROM private_messages WHERE recipient_id = ? AND sender_id = u.id AND is_read = 0) as unread_count,
+			(SELECT MAX(created_at) FROM private_messages 
+			 WHERE (sender_id = ? AND recipient_id = u.id) OR (sender_id = u.id AND recipient_id = ?)) as last_message_time,
+			(SELECT COUNT(*) FROM private_messages 
+			 WHERE (sender_id = ? AND recipient_id = u.id) OR (sender_id = u.id AND recipient_id = ?)) as has_messages
+		FROM users u
+		WHERE u.id != ?
+		ORDER BY has_messages DESC, last_message_time DESC, first_name ASC
 	`
 	log.Printf("Executing query: %s with ID: %d", query, currentUserID)
 
-	rows, err := db.Query(query, currentUserID)
+	rows, err := db.Query(query, currentUserID, currentUserID, currentUserID, currentUserID, currentUserID, currentUserID)
 	if err != nil {
 		log.Printf("Database error in getAllUsers: %v", err)
 		return nil, err
@@ -467,7 +480,10 @@ func getAllUsers(currentUserID int64) ([]map[string]interface{}, error) {
 		user := make(map[string]interface{})
 		var id int64
 		var email, firstName, lastName, nickname, avatar string
-		err := rows.Scan(&id, &email, &firstName, &lastName, &nickname, &avatar)
+		var unreadCount, hasMessages int
+		var lastMessageTime sql.NullString
+
+		err := rows.Scan(&id, &email, &firstName, &lastName, &nickname, &avatar, &unreadCount, &lastMessageTime, &hasMessages)
 		if err != nil {
 			log.Printf("Error scanning row in getAllUsers: %v", err)
 			return nil, err
@@ -479,9 +495,18 @@ func getAllUsers(currentUserID int64) ([]map[string]interface{}, error) {
 		user["last_name"] = lastName
 		user["nickname"] = nickname
 		user["avatar"] = avatar
+		user["unread_count"] = unreadCount
+		user["has_messages"] = hasMessages > 0
+
+		if lastMessageTime.Valid {
+			user["last_message_time"] = lastMessageTime.String
+		} else {
+			user["last_message_time"] = ""
+		}
 
 		users = append(users, user)
-		log.Printf("Found user: %d, %s %s", id, firstName, lastName)
+		log.Printf("Found user: %d, %s %s, unread: %d, has_messages: %v",
+			id, firstName, lastName, unreadCount, hasMessages > 0)
 	}
 
 	log.Printf("getAllUsers returning %d users", len(users))

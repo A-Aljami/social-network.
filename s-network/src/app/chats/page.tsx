@@ -31,6 +31,9 @@ interface User {
   last_name: string;
   nickname?: string;
   email: string;
+  has_messages?: boolean;
+  last_message_time?: string;
+  unread_count?: number;
 }
 
 export default function Chat() {
@@ -185,7 +188,10 @@ export default function Chat() {
             first_name: user.first_name || "",
             last_name: user.last_name || "",
             nickname: user.nickname || "",
-            email: user.email || ""
+            email: user.email || "",
+            has_messages: user.has_messages || false,
+            last_message_time: user.last_message_time || "",
+            unread_count: user.unread_count || 0
           }));
         
         console.log("Filtered users:", filteredUsers);
@@ -500,70 +506,78 @@ export default function Chat() {
                 break;
                 
               case "text":
-                // Add message to state if it's not already there
-                setPrivateMessages(prev => {
-                  // First check if this message belongs to the current conversation
-                  if (message.message) {
-                    const isForCurrentConversation = 
-                      (message.message.sender_id === userId && message.message.recipient_id === selectedUser?.id) ||
-                      (message.message.sender_id === selectedUser?.id && message.message.recipient_id === userId);
-                      
-                    if (!isForCurrentConversation) {
-                      console.log("Message not for current conversation, ignoring in UI");
-                      
-                      // If it's a message from another user, show notification and update unread count
-                      if (message.message.sender_id !== userId && message.message.recipient_id === userId) {
-                        // Find the sender in users list
-                        const sender = users.find(u => u.id === message.message.sender_id);
-                        const senderName = sender ? formatUserName(sender) : "Someone";
+                // Handle incoming private message
+                if (message.message) {
+                  console.log("Received private message:", message);
+                  
+                  // Update message list if it's for the current conversation
+                  setPrivateMessages(prev => {
+                    // Check if this message is for the current conversation
+                    if (selectedUser) {
+                      const isForCurrentConversation = 
+                        (message.message.sender_id === userId && message.message.recipient_id === selectedUser?.id) ||
+                        (message.message.sender_id === selectedUser?.id && message.message.recipient_id === userId);
                         
-                        // Show notification
-                        showNotification(senderName, message.message.content);
+                      if (!isForCurrentConversation) {
+                        console.log("Message not for current conversation, ignoring in UI");
                         
-                        // Increment unread count
-                        setUnreadMessages(prev => ({
-                          ...prev,
-                          [message.message.sender_id]: (prev[message.message.sender_id] || 0) + 1
-                        }));
+                        // If it's a message from another user, show notification and update unread count
+                        if (message.message.sender_id !== userId && message.message.recipient_id === userId) {
+                          // Find the sender in users list
+                          const sender = users.find(u => u.id === message.message.sender_id);
+                          const senderName = sender ? formatUserName(sender) : "Someone";
+                          
+                          // Show notification
+                          showNotification(senderName, message.message.content);
+                          
+                          // Increment unread count
+                          setUnreadMessages(prev => ({
+                            ...prev,
+                            [message.message.sender_id]: (prev[message.message.sender_id] || 0) + 1
+                          }));
+                          
+                          // Update the sender's last_message_time and has_messages
+                          setUsers(prevUsers => {
+                            return prevUsers.map(user => {
+                              if (user.id === message.message.sender_id) {
+                                return {
+                                  ...user,
+                                  last_message_time: new Date().toISOString(),
+                                  has_messages: true
+                                };
+                              }
+                              return user;
+                            });
+                          });
+                        }
+                        
+                        // Don't add to current conversation
+                        return prev;
                       }
-                      
-                      // Don't add to current conversation
+                    }
+                    
+                    // First check by ID if available
+                    if (message.message && message.message.id) {
+                      const exists = prev.some(m => m.id === message.message.id);
+                      if (exists) return prev;
+                    }
+                    
+                    // Otherwise check by content and timestamp
+                    const isDuplicate = prev.some(m => 
+                      m.content === message.message.content && 
+                      m.sender_id === message.message.sender_id &&
+                      m.recipient_id === message.message.recipient_id
+                    );
+                    
+                    if (isDuplicate) {
+                      console.log("Duplicate message detected, not adding to UI");
                       return prev;
                     }
-                  }
-                  
-                  // First check by ID if available
-                  if (message.message && message.message.id) {
-                    const exists = prev.some(m => m.id === message.message.id);
-                    if (exists) return prev;
-                  }
-                  
-                  // Also check content, sender and approximate timestamp to avoid duplicates
-                  const exists = prev.some(m => 
-                    m.content === message.message.content && 
-                    m.sender_id === message.message.sender_id &&
-                    Math.abs(new Date(m.timestamp).getTime() - new Date(message.message.timestamp).getTime()) < 5000
-                  );
-                  
-                  if (exists) return prev;
-                  
-                  // Avoid adding your own message again since we already added it when sent
-                  if (message.message.sender_id === userId && 
-                      prev.some(m => 
-                        m.content === message.message.content && 
-                        m.sender_id === userId &&
-                        Math.abs(new Date(m.timestamp).getTime() - new Date().getTime()) < 10000
-                      )) {
-                    return prev;
-                  }
-                  
-                  // If message is from the other user, mark as read
-                  if (message.message && message.message.sender_id !== userId && message.message.id) {
-                    sendReadReceipt(message.message.id, message.message.sender_id);
-                  }
-                  
-                  return [...prev, message.message];
-                });
+                    
+                    // Add the message
+                    return [...prev, message.message];
+                  });
+                }
                 break;
                 
               case "read":
@@ -759,6 +773,20 @@ export default function Chat() {
         };
         
         setPrivateMessages(prev => [...prev, tempMessage]);
+        
+        // Update the selected user's last_message_time and has_messages
+        setUsers(prevUsers => {
+          return prevUsers.map(user => {
+            if (user.id === selectedUser.id) {
+              return {
+                ...user,
+                last_message_time: new Date().toISOString(),
+                has_messages: true
+              };
+            }
+            return user;
+          });
+        });
       } catch (err) {
         console.error("Error sending private message:", err);
         setError("Failed to send private message. Please try again.");
@@ -948,30 +976,51 @@ export default function Chat() {
                 </div>
               ) : (
                 <ul>
-                  {users.map(user => (
-                    <li 
-                      key={user.id} 
-                      className={`p-2 rounded-md mb-1 cursor-pointer hover:bg-blue-50 transition-colors ${
-                        selectedUser?.id === user.id ? 'bg-blue-100' : ''
-                      }`}
-                      onClick={() => handleUserSelect(user)}
-                    >
-                      <div className="flex items-center w-full">
-                        <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
-                          {((user.first_name && user.first_name.charAt(0)) || 
-                           (user.last_name && user.last_name.charAt(0)) || 
-                           (user.email && user.email.charAt(0)) || 
-                           '#').toUpperCase()}
-                        </div>
-                        <div className="text-sm font-medium flex-grow">{formatUserName(user)}</div>
-                        {unreadMessages[user.id] > 0 && (
-                          <div className="bg-red-500 text-white rounded-full px-2 py-1 text-xs font-bold">
-                            {unreadMessages[user.id]}
+                  {users
+                    .sort((a, b) => {
+                      // First sort by has_messages (users with messages first)
+                      if (a.has_messages && !b.has_messages) return -1;
+                      if (!a.has_messages && b.has_messages) return 1;
+                      
+                      // Then sort by last_message_time (most recent first)
+                      if (a.last_message_time && b.last_message_time) {
+                        return new Date(b.last_message_time).getTime() - new Date(a.last_message_time).getTime();
+                      }
+                      
+                      // Then sort by unread messages
+                      if (a.unread_count && b.unread_count) {
+                        return b.unread_count - a.unread_count;
+                      }
+                      
+                      // Finally sort by name
+                      const aName = formatUserName(a).toLowerCase();
+                      const bName = formatUserName(b).toLowerCase();
+                      return aName.localeCompare(bName);
+                    })
+                    .map(user => (
+                      <li 
+                        key={user.id} 
+                        className={`p-2 rounded-md mb-1 cursor-pointer hover:bg-blue-50 transition-colors ${
+                          selectedUser?.id === user.id ? 'bg-blue-100' : ''
+                        }`}
+                        onClick={() => handleUserSelect(user)}
+                      >
+                        <div className="flex items-center w-full">
+                          <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
+                            {((user.first_name && user.first_name.charAt(0)) || 
+                             (user.last_name && user.last_name.charAt(0)) || 
+                             (user.email && user.email.charAt(0)) || 
+                             '#').toUpperCase()}
                           </div>
-                        )}
-                      </div>
-                    </li>
-                  ))}
+                          <div className="text-sm font-medium flex-grow">{formatUserName(user)}</div>
+                          {unreadMessages[user.id] > 0 && (
+                            <div className="bg-red-500 text-white rounded-full px-2 py-1 text-xs font-bold">
+                              {unreadMessages[user.id]}
+                            </div>
+                          )}
+                        </div>
+                      </li>
+                    ))}
                 </ul>
               )}
             </div>
