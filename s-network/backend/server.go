@@ -232,7 +232,6 @@ func main() {
 	r.HandleFunc("/api/ws", handlers.HandleWebSocket)
 	r.HandleFunc("/api/notifications/ws", handlers.HandleNotificationsWebSocket)
 	r.HandleFunc("/api/chat/private-messages/ws", handlers.HandlePrivateMessageWS)
-	// r.HandleFunc("/api/chat/improved-messages/ws", handlers.HandleImprovedPrivateMessageWS)
 
 	// WebSocket endpoint for private messages
 	r.HandleFunc("/api/private-messages/ws", handlers.HandlePrivateMessageWS)
@@ -241,8 +240,6 @@ func main() {
 	r.HandleFunc("/api/private-messages/conversation/{id}", handlers.GetConversation).Methods("GET") // Add this alias
 	r.HandleFunc("/api/private-messages/users", handlers.GetUserList).Methods("GET", "OPTIONS")
 	r.HandleFunc("/api/private-messages/conversations", handlers.GetConversationList).Methods("GET")
-	// Create a new route to ensure backward compatibility
-	// r.HandleFunc("/api/improved-messages/ws", handlers.HandleImprovedPrivateMessageWS) // Add alternative route for client compatibility
 
 	// Chat messages endpoint
 	r.HandleFunc("/api/chat/messages", handlers.GetChatMessages).Methods("GET", "OPTIONS")

@@ -121,7 +121,10 @@ export default function Chat() {
   // Fetch users list
   const fetchUsers = useCallback(async () => {
     try {
-      setIsLoading(true); // Set loading state while fetching
+      // Only set loading state on initial fetch, not on refreshes
+      if (users.length === 0) {
+        setIsLoading(true);
+      }
       setError(null); // Clear any previous errors
       
       console.log("Fetching users, current user ID:", userId);
@@ -136,8 +139,8 @@ export default function Chat() {
       const requestUrl = "http://localhost:8080/api/private-messages/users";
       console.log("Fetching from URL:", requestUrl);
       
-      // Try to fetch from backend
-      const response = await fetch(requestUrl, {
+      // Try to fetch from backend with cache-busting
+      const response = await fetch(`${requestUrl}?_=${new Date().getTime()}`, {
         method: "GET",
         credentials: "include",
         headers: {
@@ -500,6 +503,22 @@ export default function Chat() {
                       );
                     }
                   });
+                  
+                  // Send a read_all message to ensure all messages are marked as read
+                  if (selectedUser) {
+                    try {
+                      ws.send(JSON.stringify({
+                        type: "read_all",
+                        message: {
+                          sender_id: selectedUser.id,
+                          recipient_id: userId
+                        }
+                      }));
+                      console.log("Sent read_all after receiving history");
+                    } catch (err) {
+                      console.error("Error sending read_all after history:", err);
+                    }
+                  }
                 } else {
                   setIsLoading(false); // Also set loading to false if no messages
                 }
@@ -528,13 +547,7 @@ export default function Chat() {
                           const senderName = sender ? formatUserName(sender) : "Someone";
                           
                           // Show notification
-                          showNotification(senderName, message.message.content);
-                          
-                          // Increment unread count
-                          setUnreadMessages(prev => ({
-                            ...prev,
-                            [message.message.sender_id]: (prev[message.message.sender_id] || 0) + 1
-                          }));
+                          showNotification(senderName, message.message.content, message.message.sender_id);
                           
                           // Update the sender's last_message_time and has_messages
                           setUsers(prevUsers => {
@@ -549,6 +562,9 @@ export default function Chat() {
                               return user;
                             });
                           });
+                          
+                          // Fetch latest user list to get accurate unread counts
+                          fetchUsers();
                         }
                         
                         // Don't add to current conversation
@@ -704,11 +720,39 @@ export default function Chat() {
     setSelectedUser(user);
     setActiveChat("private");
     
-    // Clear unread count for this user
-    setUnreadMessages(prev => ({
-      ...prev,
-      [user.id]: 0
-    }));
+    // Reset unread count for this user in the UI immediately
+    setUsers(prevUsers => {
+      return prevUsers.map(u => {
+        if (u.id === user.id) {
+          return {
+            ...u,
+            unread_count: 0
+          };
+        }
+        return u;
+      });
+    });
+    
+    // Mark messages as read in the backend by sending a special read receipt
+    if (privateWsRef.current && isPrivateConnected) {
+      try {
+        // Send a special message to mark all messages from this user as read
+        privateWsRef.current.send(JSON.stringify({
+          type: "read_all",
+          message: {
+            sender_id: user.id,
+            recipient_id: userId
+          }
+        }));
+      } catch (err) {
+        console.error("Error sending read_all receipt:", err);
+      }
+    }
+    
+    // Fetch the latest user list after a short delay to ensure backend has updated
+    setTimeout(() => {
+      fetchUsers();
+    }, 500);
     
     // On mobile, hide users list after selection
     if (window.innerWidth < 768) {
@@ -850,13 +894,21 @@ export default function Chat() {
     setShowUsersList(!showUsersList);
   };
 
-  // Fetch users list when userId changes
+  // Fetch users list when userId changes and set up polling
   useEffect(() => {
     if (userId) {
       // Check auth status before fetching users
       checkAuthStatus().then((isAuthenticated) => {
         if (isAuthenticated) {
           fetchUsers();
+          
+          // Set up polling to refresh users list every 5 seconds
+          const intervalId = setInterval(() => {
+            fetchUsers();
+          }, 5000);
+          
+          // Clean up interval on unmount
+          return () => clearInterval(intervalId);
         } else {
           setError("Authentication failed. Please log in again.");
           router.push("/login");
@@ -899,10 +951,52 @@ export default function Chat() {
     };
 
     requestNotificationPermission();
-  }, []);
+    
+    // Fetch latest unread counts when the page loads
+    if (userId) {
+      fetchUsers();
+    }
+    
+    // Listen for visibility change to refresh data when tab becomes visible
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && userId) {
+        console.log('Tab became visible, refreshing users list');
+        fetchUsers();
+        
+        // If user is currently in a private chat, mark messages as read
+        if (activeChat === "private" && selectedUser && privateWsRef.current && isPrivateConnected) {
+          try {
+            // Send a special message to mark all messages from this user as read
+            privateWsRef.current.send(JSON.stringify({
+              type: "read_all",
+              message: {
+                sender_id: selectedUser.id,
+                recipient_id: userId
+              }
+            }));
+            console.log('Marked messages as read on visibility change');
+          } catch (err) {
+            console.error("Error sending read_all receipt on visibility change:", err);
+          }
+        }
+      }
+    };
+    
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [userId, fetchUsers]);
 
   // Show notification
-  const showNotification = (sender: string, message: string) => {
+  const showNotification = (sender: string, message: string, senderId?: number) => {
+    // Don't show notification if user is already viewing this conversation
+    if (activeChat === "private" && selectedUser && selectedUser.id === senderId && document.visibilityState === 'visible') {
+      console.log("User already viewing conversation, not showing notification");
+      return;
+    }
+    
     if (notificationPermission === "granted" && typeof Notification !== 'undefined') {
       try {
         const notification = new Notification("New message from " + sender, {
@@ -916,6 +1010,14 @@ export default function Chat() {
         // Focus window when notification is clicked
         notification.onclick = () => {
           window.focus();
+          
+          // If sender ID is provided, open that conversation
+          if (senderId) {
+            const user = users.find(u => u.id === senderId);
+            if (user) {
+              handleUserSelect(user);
+            }
+          }
         };
       } catch (err) {
         console.error("Error showing notification:", err);
@@ -1013,9 +1115,9 @@ export default function Chat() {
                              '#').toUpperCase()}
                           </div>
                           <div className="text-sm font-medium flex-grow">{formatUserName(user)}</div>
-                          {unreadMessages[user.id] > 0 && (
+                          {user.unread_count > 0 && (
                             <div className="bg-red-500 text-white rounded-full px-2 py-1 text-xs font-bold">
-                              {unreadMessages[user.id]}
+                              {user.unread_count}
                             </div>
                           )}
                         </div>

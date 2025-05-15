@@ -164,9 +164,6 @@ export default function Navbar() {
     { name: "Home", href: "/", icon: <Home className="h-5 w-5" /> },
     { name: "Profile", href: "/profile", icon: <User className="h-5 w-5" /> },
     { name: "Friends", href: "/friends", icon: <Users className="h-5 w-5" /> },
-    { name: "Chats", href: "/chats", icon: <MessageSquare className="h-5 w-5" /> },
-    { name: "Improved Chat", href: "/chat/improved", icon: <MessageCircle className="h-5 w-5" /> },
-    // ... other items ...
   ];
 
   if (loading) {

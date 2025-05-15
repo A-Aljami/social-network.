@@ -257,6 +257,30 @@ func HandlePrivateMessageWS(w http.ResponseWriter, r *http.Request) {
 				Message: wsMsg.Message,
 			})
 
+		case "read_all":
+			// Handle read all messages from a specific sender
+			if wsMsg.Message == nil {
+				continue
+			}
+
+			senderID := wsMsg.Message.SenderID
+			recipientID := wsMsg.Message.RecipientID
+
+			// Verify that the recipient is the current user
+			if recipientID != userID {
+				log.Printf("Invalid read_all request: recipient ID %d does not match user ID %d", recipientID, userID)
+				continue
+			}
+
+			// Mark all messages from sender to recipient as read
+			err := markAllMessagesAsRead(senderID, recipientID)
+			if err != nil {
+				log.Printf("Error marking all messages as read: %v", err)
+				continue
+			}
+
+			log.Printf("Marked all messages from user %d to user %d as read", senderID, recipientID)
+
 		case MessageTypeTyping:
 			// Handle typing indicator
 			if wsMsg.Message == nil {
@@ -561,4 +585,11 @@ func getUserConversations(userID int64) ([]map[string]interface{}, error) {
 	}
 
 	return conversations, nil
+}
+
+// markAllMessagesAsRead marks all messages from a sender to a recipient as read
+func markAllMessagesAsRead(senderID, recipientID int64) error {
+	query := `UPDATE private_messages SET is_read = 1 WHERE sender_id = ? AND recipient_id = ? AND is_read = 0`
+	_, err := db.Exec(query, senderID, recipientID)
+	return err
 }
