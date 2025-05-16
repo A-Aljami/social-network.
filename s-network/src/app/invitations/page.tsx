@@ -34,6 +34,7 @@ export default function Invitations() {
   const [wsConnected, setWsConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const [notificationCount, setNotificationCount] = useState(0);
+  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     fetchInvitations();
@@ -43,11 +44,32 @@ export default function Invitations() {
     const event = new CustomEvent('resetInvitationCount');
     document.dispatchEvent(event);
 
+    // Handle visibility change to reconnect WebSocket when tab becomes visible
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+          console.log('Page became visible, reconnecting WebSocket');
+          connectToNotificationsWS();
+        }
+        // Also refresh invitations when page becomes visible
+        fetchInvitations();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
       // Cleanup WebSocket connection on unmount
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.close();
       }
+      
+      // Clear any pending reconnect timeout
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+      }
+      
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
 
@@ -55,6 +77,12 @@ export default function Invitations() {
     // Close existing connection if any
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.close();
+    }
+
+    // Clear any pending reconnect timeout
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
     }
 
     const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
@@ -86,22 +114,25 @@ export default function Invitations() {
       setWsConnected(false);
     };
 
-    ws.onclose = () => {
-      console.log("Notifications WebSocket closed");
+    ws.onclose = (event) => {
+      console.log("Notifications WebSocket closed with code:", event.code);
       setWsConnected(false);
       
-      // Try to reconnect after a delay
-      setTimeout(() => {
-        if (document.visibilityState !== "hidden") {
+      // Try to reconnect after a delay, but only if the page is visible
+      // and we're not closing intentionally (codes 1000 and 1001)
+      if (document.visibilityState !== "hidden" && event.code !== 1000 && event.code !== 1001) {
+        console.log("Scheduling WebSocket reconnection");
+        reconnectTimeoutRef.current = setTimeout(() => {
           connectToNotificationsWS();
-        }
-      }, 3000);
+        }, 3000);
+      }
     };
   };
 
   const handleInvitationNotification = (content: NotificationContent) => {
-    // Check if we already have this invitation (by group_id and inviter_id)
-    // For simplicity, we'll just refetch all invitations
+    console.log("Received invitation notification:", content);
+    
+    // Refetch all invitations to ensure we have the latest data
     fetchInvitations();
     
     // Increase notification count
@@ -143,7 +174,10 @@ export default function Invitations() {
       
     } catch (err) {
       console.error("Failed to fetch invitations:", err);
-      setError("Failed to load invitations. Please try again later.");
+      // Only show error message if no invitations are loaded yet
+      if (invitations.length === 0) {
+        setError("Failed to load invitations. Please try again later.");
+      }
     } finally {
       setIsLoading(false);
     }
@@ -162,10 +196,9 @@ export default function Invitations() {
       });
       
       if (!response.ok) {
-        throw new Error(`HTTP error! Status: ${response.status}`);
+        const errorText = await response.text();
+        throw new Error(errorText || `HTTP error! Status: ${response.status}`);
       }
-      
-      const data = await response.json();
       
       // Remove the responded invitation from the list
       setInvitations(prev => prev.filter(inv => inv.id !== invitationId));
@@ -182,10 +215,10 @@ export default function Invitations() {
         setSuccessMessage(null);
       }, 3000);
       
-      setIsLoading(false);
     } catch (err) {
       console.error(`Failed to ${status} invitation:`, err);
       setError(`Failed to ${status} invitation. Please try again.`);
+    } finally {
       setIsLoading(false);
     }
   };

@@ -4,11 +4,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/gorilla/websocket"
 )
 
 // Event represents a group event
@@ -46,6 +49,80 @@ type CreateEventRequest struct {
 // EventResponseRequest defines the request structure for responding to an event
 type EventResponseRequest struct {
 	Response string `json:"response"` // 'going', 'not_going'
+}
+
+// EventNotification represents a notification for events
+type EventNotification struct {
+	ID         int       `json:"id"`
+	EventID    int       `json:"event_id"`
+	UserID     int       `json:"user_id"`
+	IsRead     bool      `json:"is_read"`
+	CreatedAt  time.Time `json:"created_at"`
+	EventTitle string    `json:"event_title,omitempty"`
+	GroupID    int       `json:"group_id,omitempty"`
+}
+
+// EventsWebSocketMessage defines the structure of WebSocket messages for events
+type EventsWebSocketMessage struct {
+	Type      string    `json:"type"`
+	EventID   int       `json:"event_id,omitempty"`
+	GroupID   int       `json:"group_id,omitempty"`
+	Event     *Event    `json:"event,omitempty"`
+	Response  string    `json:"response,omitempty"`
+	UserName  string    `json:"user_name,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+var (
+	// Map of group ID -> list of connections for that group
+	eventsConnections      = make(map[int]map[*websocket.Conn]bool)
+	eventsConnectionsMutex = &sync.Mutex{}
+	// Ping interval for WebSocket connections
+	pingInterval = 30 * time.Second
+)
+
+// InitEvents initializes the events system
+func InitEvents() {
+	// Start a goroutine to ping all WebSocket connections periodically
+	go func() {
+		pingTicker := time.NewTicker(pingInterval)
+		defer pingTicker.Stop()
+
+		for {
+			<-pingTicker.C
+			pingAllEventConnections()
+		}
+	}()
+
+	log.Printf("Events system initialized with ping interval of %v", pingInterval)
+}
+
+// pingAllEventConnections sends a ping to all WebSocket connections to keep them alive
+func pingAllEventConnections() {
+	eventsConnectionsMutex.Lock()
+	defer eventsConnectionsMutex.Unlock()
+
+	pingMessage := []byte{}
+	totalPings := 0
+	failedPings := 0
+
+	for groupID, connections := range eventsConnections {
+		for conn := range connections {
+			err := conn.WriteControl(websocket.PingMessage, pingMessage, time.Now().Add(5*time.Second))
+			if err != nil {
+				log.Printf("Failed to ping WebSocket connection for group %d: %v", groupID, err)
+				conn.Close()
+				delete(connections, conn)
+				failedPings++
+			} else {
+				totalPings++
+			}
+		}
+	}
+
+	if totalPings > 0 || failedPings > 0 {
+		log.Printf("Ping status: %d successful, %d failed", totalPings, failedPings)
+	}
 }
 
 // CreateEvent handles the creation of a new group event
@@ -128,8 +205,64 @@ func CreateEvent(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// Log error but continue since the event was created successfully
 		// The notifications are just a bonus feature
-		// ...
+		log.Printf("Failed to create event notifications: %v", err)
 	}
+
+	// Broadcast notification update to all group members
+	// This will increment notification counters for all users in the group
+	BroadcastEventUpdate(groupID, EventsWebSocketMessage{
+		Type:      "notification_count_update",
+		GroupID:   groupID,
+		Timestamp: time.Now(),
+		Event: &Event{
+			ID:        int(eventID),
+			Title:     req.Title,
+			CreatorID: userID,
+		},
+	})
+
+	// Also broadcast a global notification for users who might be on other group pages
+	BroadcastToAllGroups(EventsWebSocketMessage{
+		Type:      "global_notification_update",
+		Timestamp: time.Now(),
+	})
+
+	// Get creator name for the broadcast
+	var firstName, lastName string
+	err = db.QueryRow(`SELECT first_name, last_name FROM users WHERE id = ?`, userID).Scan(&firstName, &lastName)
+	if err != nil {
+		firstName = "A user"
+		lastName = ""
+	}
+	creatorName := firstName
+	if lastName != "" {
+		creatorName += " " + lastName
+	}
+
+	// Create a new event object for the broadcast
+	newEvent := &Event{
+		ID:          int(eventID),
+		GroupID:     groupID,
+		CreatorID:   userID,
+		Title:       req.Title,
+		Description: req.Description,
+		EventTime:   eventTime,
+		CreatedAt:   time.Now(),
+		CreatorName: creatorName,
+	}
+
+	// Log the broadcast attempt
+	log.Printf("Attempting to broadcast new event (ID: %d) to group %d", eventID, groupID)
+
+	// Broadcast the new event to all connected clients
+	BroadcastEventUpdate(groupID, EventsWebSocketMessage{
+		Type:      "new_event",
+		EventID:   int(eventID),
+		GroupID:   groupID,
+		Event:     newEvent,
+		UserName:  creatorName,
+		Timestamp: time.Now(),
+	})
 
 	// Return success response
 	w.WriteHeader(http.StatusCreated)
@@ -242,7 +375,7 @@ func GetGroupEvents(w http.ResponseWriter, r *http.Request) {
 func GetEvent(w http.ResponseWriter, r *http.Request) {
 	// Parse event ID from URL
 	vars := mux.Vars(r)
-	eventID, err := strconv.Atoi(vars["event_id"])
+	eventID, err := strconv.Atoi(vars["id"])
 	if err != nil {
 		http.Error(w, "Invalid event ID", http.StatusBadRequest)
 		return
@@ -398,11 +531,11 @@ func GetEvent(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// RespondToEvent handles user responses to events (going/not going)
+// RespondToEvent handles a user responding to an event (going/not going)
 func RespondToEvent(w http.ResponseWriter, r *http.Request) {
 	// Parse event ID from URL
 	vars := mux.Vars(r)
-	eventID, err := strconv.Atoi(vars["event_id"])
+	eventID, err := strconv.Atoi(vars["id"])
 	if err != nil {
 		http.Error(w, "Invalid event ID", http.StatusBadRequest)
 		return
@@ -416,14 +549,14 @@ func RespondToEvent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse request body
-	var req EventResponseRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var request EventResponseRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 
-	// Validate response
-	if req.Response != "going" && req.Response != "not_going" {
+	// Validate response value
+	if request.Response != "going" && request.Response != "not_going" {
 		http.Error(w, "Response must be 'going' or 'not_going'", http.StatusBadRequest)
 		return
 	}
@@ -464,7 +597,7 @@ func RespondToEvent(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO group_event_responses (event_id, user_id, response)
 		VALUES (?, ?, ?)
 		ON CONFLICT(event_id, user_id) DO UPDATE SET response = excluded.response
-	`, eventID, userID, req.Response)
+	`, eventID, userID, request.Response)
 	if err != nil {
 		http.Error(w, "Failed to save response", http.StatusInternalServerError)
 		return
@@ -502,7 +635,7 @@ func RespondToEvent(w http.ResponseWriter, r *http.Request) {
 	`, eventID).Scan(&creatorID)
 	if err == nil && creatorID != userID {
 		// Send notification message to the group chat as a system message
-		message := fmt.Sprintf("%s is %s to \"%s\"", fullName, req.Response, eventTitle)
+		message := fmt.Sprintf("%s is %s to \"%s\"", fullName, request.Response, eventTitle)
 
 		// Insert as system message in group chat (assuming there's a group message system)
 		_, err = db.Exec(`
@@ -511,6 +644,33 @@ func RespondToEvent(w http.ResponseWriter, r *http.Request) {
 		`, groupID, userID, message)
 		// Ignore errors for this notification feature
 	}
+
+	// Get updated counts for the event
+	var goingCount, notGoingCount int
+	err = db.QueryRow(`
+		SELECT 
+			(SELECT COUNT(*) FROM group_event_responses WHERE event_id = ? AND response = 'going'),
+			(SELECT COUNT(*) FROM group_event_responses WHERE event_id = ? AND response = 'not_going')
+	`, eventID, eventID).Scan(&goingCount, &notGoingCount)
+	if err != nil {
+		log.Printf("Failed to get updated response counts: %v", err)
+	}
+
+	// Broadcast the response to all connected clients
+	BroadcastEventUpdate(groupID, EventsWebSocketMessage{
+		Type:      "event_response",
+		EventID:   eventID,
+		GroupID:   groupID,
+		Response:  request.Response,
+		UserName:  fullName,
+		Timestamp: time.Now(),
+		Event: &Event{
+			ID:            eventID,
+			GoingCount:    goingCount,
+			NotGoingCount: notGoingCount,
+			Title:         eventTitle,
+		},
+	})
 
 	// Return success response
 	json.NewEncoder(w).Encode(map[string]string{
@@ -538,17 +698,50 @@ func GetEventNotifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Return count
-	json.NewEncoder(w).Encode(map[string]int{
-		"count": count,
+	// Get group-specific notification counts
+	rows, err := db.Query(`
+		SELECT g.id, g.name, COUNT(n.id) as notification_count
+		FROM groups g
+		JOIN group_members gm ON g.id = gm.group_id
+		JOIN group_events e ON g.id = e.group_id
+		JOIN group_event_notifications n ON e.id = n.event_id
+		WHERE gm.user_id = ? AND n.user_id = ? AND n.is_read = 0
+		GROUP BY g.id
+	`, userID, userID)
+
+	if err != nil {
+		// Log error but continue with just the total count
+		log.Printf("Failed to get group notification counts: %v", err)
+		json.NewEncoder(w).Encode(map[string]int{
+			"count": count,
+		})
+		return
+	}
+	defer rows.Close()
+
+	groupCounts := make(map[string]int)
+	for rows.Next() {
+		var groupID int
+		var groupName string
+		var groupCount int
+		if err := rows.Scan(&groupID, &groupName, &groupCount); err != nil {
+			continue
+		}
+		groupCounts[fmt.Sprintf("%d", groupID)] = groupCount
+	}
+
+	// Return count and group-specific counts
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"count":        count,
+		"group_counts": groupCounts,
 	})
 }
 
-// DeleteEvent allows the creator or an admin to delete an event
+// DeleteEvent deletes an event
 func DeleteEvent(w http.ResponseWriter, r *http.Request) {
 	// Parse event ID from URL
 	vars := mux.Vars(r)
-	eventID, err := strconv.Atoi(vars["event_id"])
+	eventID, err := strconv.Atoi(vars["id"])
 	if err != nil {
 		http.Error(w, "Invalid event ID", http.StatusBadRequest)
 		return
@@ -564,9 +757,10 @@ func DeleteEvent(w http.ResponseWriter, r *http.Request) {
 	// Check if the event exists and get its group ID and creator ID
 	var groupID int
 	var creatorID int
+	var eventTitle string
 	err = db.QueryRow(`
-		SELECT group_id, creator_id FROM group_events WHERE id = ?
-	`, eventID).Scan(&groupID, &creatorID)
+		SELECT group_id, creator_id, title FROM group_events WHERE id = ?
+	`, eventID).Scan(&groupID, &creatorID, &eventTitle)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			http.Error(w, "Event not found", http.StatusNotFound)
@@ -594,6 +788,20 @@ func DeleteEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Get user name for notification
+	var firstName, lastName string
+	err = db.QueryRow(`
+		SELECT first_name, last_name FROM users WHERE id = ?
+	`, userID).Scan(&firstName, &lastName)
+	if err != nil {
+		firstName = "A user"
+		lastName = ""
+	}
+	fullName := firstName
+	if lastName != "" {
+		fullName += " " + lastName
+	}
+
 	// Delete the event (cascading will delete responses and notifications)
 	_, err = db.Exec(`DELETE FROM group_events WHERE id = ?`, eventID)
 	if err != nil {
@@ -601,8 +809,208 @@ func DeleteEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Broadcast the event deletion to all connected clients
+	BroadcastEventUpdate(groupID, EventsWebSocketMessage{
+		Type:      "event_deleted",
+		EventID:   eventID,
+		GroupID:   groupID,
+		UserName:  fullName,
+		Timestamp: time.Now(),
+		Event: &Event{
+			ID:        eventID,
+			Title:     eventTitle,
+			CreatorID: userID,
+		},
+	})
+
+	// Also broadcast a notification update so users can refresh their notification count
+	// This is needed because we deleted notifications along with the event
+	BroadcastEventUpdate(groupID, EventsWebSocketMessage{
+		Type:      "notification_count_refresh",
+		GroupID:   groupID,
+		Timestamp: time.Now(),
+	})
+
 	// Return success response
 	json.NewEncoder(w).Encode(map[string]string{
 		"message": "Event deleted successfully",
 	})
+}
+
+// HandleEventsWebSocket handles WebSocket connections for real-time event updates
+func HandleEventsWebSocket(w http.ResponseWriter, r *http.Request) {
+	// Parse group ID from URL
+	vars := mux.Vars(r)
+	groupID, err := strconv.Atoi(vars["id"])
+	if err != nil {
+		http.Error(w, "Invalid group ID", http.StatusBadRequest)
+		return
+	}
+
+	// Get user ID from session
+	userID, err := authenticateRequest(r)
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	// Check if user is a member of the group
+	var isMember bool
+	err = db.QueryRow(`
+		SELECT EXISTS (
+			SELECT 1 FROM group_members 
+			WHERE group_id = ? AND user_id = ?
+		)`, groupID, userID).Scan(&isMember)
+	if err != nil {
+		http.Error(w, "Database error", http.StatusInternalServerError)
+		return
+	}
+
+	if !isMember {
+		http.Error(w, "You must be a member of the group to access event updates", http.StatusForbidden)
+		return
+	}
+
+	// Upgrade HTTP connection to WebSocket
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *http.Request) bool {
+			return true
+		},
+		ReadBufferSize:  1024,
+		WriteBufferSize: 1024,
+	}
+
+	log.Printf("Upgrading connection to WebSocket for group %d, user %d", groupID, userID)
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		log.Printf("Failed to upgrade connection to WebSocket: %v", err)
+		return
+	}
+
+	log.Printf("WebSocket connection established for group %d, user %d", groupID, userID)
+
+	// Set ping/pong handlers to keep connection alive
+	conn.SetPingHandler(func(string) error {
+		log.Printf("Received ping from client, sending pong")
+		return conn.WriteControl(websocket.PongMessage, []byte{}, time.Now().Add(10*time.Second))
+	})
+
+	conn.SetPongHandler(func(string) error {
+		log.Printf("Received pong from client")
+		return nil
+	})
+
+	// Register connection for this group
+	eventsConnectionsMutex.Lock()
+	if _, exists := eventsConnections[groupID]; !exists {
+		eventsConnections[groupID] = make(map[*websocket.Conn]bool)
+	}
+	eventsConnections[groupID][conn] = true
+	connectionCount := len(eventsConnections[groupID])
+	eventsConnectionsMutex.Unlock()
+
+	log.Printf("Added connection for group %d. Total connections for this group: %d", groupID, connectionCount)
+
+	// Clean up connection when done
+	defer func() {
+		eventsConnectionsMutex.Lock()
+		delete(eventsConnections[groupID], conn)
+		if len(eventsConnections[groupID]) == 0 {
+			delete(eventsConnections, groupID)
+			log.Printf("Removed last connection for group %d", groupID)
+		} else {
+			log.Printf("Removed connection for group %d. Remaining connections: %d",
+				groupID, len(eventsConnections[groupID]))
+		}
+		eventsConnectionsMutex.Unlock()
+		conn.Close()
+		log.Printf("WebSocket connection closed for group %d, user %d", groupID, userID)
+	}()
+
+	// Send initial notification count
+	var count int
+	err = db.QueryRow(`
+		SELECT COUNT(*) FROM group_event_notifications
+		WHERE user_id = ? AND is_read = 0 AND event_id IN (
+			SELECT id FROM group_events WHERE group_id = ?
+		)
+	`, userID, groupID).Scan(&count)
+	if err == nil && count > 0 {
+		log.Printf("Sending initial notification count %d to user %d in group %d", count, userID, groupID)
+		conn.WriteJSON(map[string]interface{}{
+			"type":      "notification_count",
+			"count":     count,
+			"group_id":  groupID,
+			"timestamp": time.Now(),
+		})
+	}
+
+	// Send a test message to confirm connection is working
+	conn.WriteJSON(map[string]interface{}{
+		"type":      "connection_established",
+		"message":   "WebSocket connection established successfully",
+		"group_id":  groupID,
+		"timestamp": time.Now(),
+	})
+
+	// Keep the connection alive and handle incoming messages
+	for {
+		_, _, err := conn.ReadMessage()
+		if err != nil {
+			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
+				log.Printf("WebSocket error: %v", err)
+			}
+			break
+		}
+		// We don't expect any incoming messages, this is just to keep the connection alive
+	}
+}
+
+// BroadcastEventUpdate sends a WebSocket message to all connected clients for a group
+func BroadcastEventUpdate(groupID int, message EventsWebSocketMessage) {
+	eventsConnectionsMutex.Lock()
+	defer eventsConnectionsMutex.Unlock()
+
+	log.Printf("Broadcasting event update to group %d: %+v", groupID, message)
+
+	if connections, exists := eventsConnections[groupID]; exists {
+		log.Printf("Found %d connections for group %d", len(connections), groupID)
+		for conn := range connections {
+			err := conn.WriteJSON(message)
+			if err != nil {
+				log.Printf("Error broadcasting to client: %v", err)
+				conn.Close()
+				delete(connections, conn)
+			} else {
+				log.Printf("Successfully sent message to client")
+			}
+		}
+	} else {
+		log.Printf("No active connections found for group %d", groupID)
+	}
+}
+
+// BroadcastToAllGroups sends a notification to all connected WebSocket clients
+func BroadcastToAllGroups(message EventsWebSocketMessage) {
+	eventsConnectionsMutex.Lock()
+	defer eventsConnectionsMutex.Unlock()
+
+	log.Printf("Broadcasting message to all groups: %+v", message)
+	connectionCount := 0
+
+	// Iterate through all group connections
+	for groupID, connections := range eventsConnections {
+		for conn := range connections {
+			err := conn.WriteJSON(message)
+			if err != nil {
+				log.Printf("Error broadcasting to client in group %d: %v", groupID, err)
+				conn.Close()
+				delete(connections, conn)
+			} else {
+				connectionCount++
+			}
+		}
+	}
+
+	log.Printf("Successfully sent message to %d connections across all groups", connectionCount)
 }

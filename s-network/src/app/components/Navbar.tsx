@@ -126,7 +126,13 @@ export default function Navbar() {
       
       if (response.ok) {
         const data = await response.json();
-        setInvitationCount(data.length);
+        // Use the unread_count from the response if available
+        if (data && typeof data.unread_count === 'number') {
+          setInvitationCount(data.unread_count);
+        } else {
+          // Fallback to the old behavior for backward compatibility
+          setInvitationCount(Array.isArray(data) ? data.length : 0);
+        }
       }
     } catch (error) {
       console.error("Error fetching invitations:", error);

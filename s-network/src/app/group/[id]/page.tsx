@@ -106,10 +106,15 @@ export default function GroupDetails() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [userId, setUserId] = useState<number | null>(null); // Added userId state
+  
+  // Add notification WebSocket ref
+  const notificationWsRef = useRef<WebSocket | null>(null);
+  const [notificationWsConnected, setNotificationWsConnected] = useState(false);
 
   const fetchGroupMembers = async () => {
     try {
-      const response = await fetch(`http://localhost:8080/api/group/${groupId}/members`, {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      const response = await fetch(`${backendUrl}/api/group/${groupId}/members`, {
         credentials: "include",
       });
       
@@ -128,7 +133,8 @@ export default function GroupDetails() {
   const fetchJoinRequests = async () => {
     try {
       setIsLoadingRequests(true);
-      const response = await fetch(`http://localhost:8080/api/group/${groupId}/requests`, {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      const response = await fetch(`${backendUrl}/api/group/${groupId}/requests`, {
         credentials: "include",
       });
       
@@ -149,7 +155,8 @@ export default function GroupDetails() {
   const fetchPendingInvitations = async () => {
     try {
       setIsLoadingInvitations(true);
-      const response = await fetch(`http://localhost:8080/api/group/${groupId}/pending-invitations`, {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      const response = await fetch(`${backendUrl}/api/group/${groupId}/pending-invitations`, {
         credentials: "include",
       });
       
@@ -167,10 +174,77 @@ export default function GroupDetails() {
     }
   };
 
+  // Add notification WebSocket connection
+  const connectToNotificationsWS = () => {
+    // Close existing connection if any
+    if (notificationWsRef.current && notificationWsRef.current.readyState === WebSocket.OPEN) {
+      notificationWsRef.current.close();
+    }
+
+    const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+    
+    try {
+      const ws = new WebSocket(`ws://${backendUrl.replace(/^https?:\/\//, '')}/api/notifications/ws`);
+      notificationWsRef.current = ws;
+
+      ws.onopen = () => {
+        console.log("Group Details: Notifications WebSocket connected");
+        setNotificationWsConnected(true);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const notification = JSON.parse(event.data);
+          
+          // Handle different notification types
+          if (notification.type === "invitation_update" && isAdmin && 
+              notification.content && notification.content.group_id === parseInt(groupId as string)) {
+            console.log("Received invitation update notification:", notification);
+            // Refresh pending invitations
+            fetchPendingInvitations();
+          }
+        } catch (err) {
+          console.error("Error parsing notification:", err);
+        }
+      };
+
+      ws.onerror = (error) => {
+        console.error("WebSocket error:", error);
+        setNotificationWsConnected(false);
+      };
+
+      ws.onclose = (event) => {
+        console.log("Notifications WebSocket closed with code:", event.code);
+        setNotificationWsConnected(false);
+        
+        // Try to reconnect after a delay if not closed cleanly (codes 1000 and 1001 are clean closes)
+        if (document.visibilityState !== "hidden" && event.code !== 1000 && event.code !== 1001) {
+          console.log("Scheduling WebSocket reconnection");
+          setTimeout(() => {
+            if (document.visibilityState !== "hidden") {
+              connectToNotificationsWS();
+            }
+          }, 3000);
+        }
+      };
+    } catch (err) {
+      console.error("Failed to create WebSocket connection:", err);
+      setNotificationWsConnected(false);
+      
+      // Try to reconnect after a delay
+      setTimeout(() => {
+        if (document.visibilityState !== "hidden") {
+          connectToNotificationsWS();
+        }
+      }, 5000);
+    }
+  };
+
   useEffect(() => {
     const fetchGroupDetails = async () => {
       try {
-        const response = await fetch(`http://localhost:8080/api/group/${groupId}`, {
+        const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+        const response = await fetch(`${backendUrl}/api/group/${groupId}`, {
           credentials: "include",
         });
         
@@ -199,6 +273,7 @@ export default function GroupDetails() {
         if (data.is_admin) {
           fetchJoinRequests();
           fetchPendingInvitations();
+          connectToNotificationsWS(); // Connect to notification WebSocket for admins
         }
         
         setIsLoading(false);
@@ -210,16 +285,45 @@ export default function GroupDetails() {
     };
 
     fetchGroupDetails();
-  }, [groupId, router]);
+    
+    // Add visibility change handler to reconnect WebSocket when tab becomes visible
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && isAdmin) {
+        // If the notification WebSocket is not connected, reconnect it
+        if (!notificationWsRef.current || notificationWsRef.current.readyState !== WebSocket.OPEN) {
+          console.log('Page became visible, reconnecting notification WebSocket');
+          connectToNotificationsWS();
+        }
+        
+        // Also refresh data when page becomes visible
+        fetchPendingInvitations();
+      }
+    };
+    
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      // Clean up WebSocket connections
+      if (notificationWsRef.current) {
+        notificationWsRef.current.close();
+      }
+      
+      // Remove event listener
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [groupId, router, isAdmin]);
 
   // Fetch event notifications count
   const fetchEventNotifications = async () => {
     try {
-      const response = await fetch(`http://localhost:8080/api/event-notifications`, {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      
+      const response = await fetch(`${backendUrl}/api/event-notifications`, {
         credentials: "include",
       });
       
       if (!response.ok) {
+        console.log(`Failed to fetch event notifications: ${response.status}`);
         return;
       }
       
@@ -227,6 +331,7 @@ export default function GroupDetails() {
       setEventNotificationCount(data.count || 0);
     } catch (err) {
       console.error("Failed to fetch event notifications:", err);
+      // Don't set error state to avoid disrupting UI
     }
   };
 
@@ -237,49 +342,80 @@ export default function GroupDetails() {
       fetchChatMessages();
       
       // Connect to WebSocket for group chat
-      const ws = new WebSocket(`ws://localhost:8080/api/group/${groupId}/chat`);
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
       
-      ws.onopen = () => {
-        console.log('Group chat WebSocket connected');
-        setWsRef(ws);
-      };
-      
-      ws.onmessage = (event) => {
-        try {
-          const message = JSON.parse(event.data);
-          if (message.type === 'chat' || message.type === 'system') {
-            setMessages(prevMessages => [...prevMessages, message]);
-            // Scroll to bottom
-            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      try {
+        const ws = new WebSocket(`ws://${backendUrl.replace(/^https?:\/\//, '')}/api/group/${groupId}/chat`);
+        
+        ws.onopen = () => {
+          console.log('Group chat WebSocket connected');
+          setWsRef(ws);
+        };
+        
+        ws.onmessage = (event) => {
+          try {
+            const message = JSON.parse(event.data);
+            if (message.type === 'chat' || message.type === 'system') {
+              setMessages(prevMessages => [...prevMessages, message]);
+              // Scroll to bottom
+              messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+            }
+          } catch (err) {
+            console.error('Error parsing message:', err);
           }
-        } catch (err) {
-          console.error('Error parsing message:', err);
-        }
-      };
-      
-      ws.onerror = (error) => {
-        console.error('WebSocket error:', error);
-        setError('Chat connection error. Please try refreshing the page.');
-      };
-      
-      ws.onclose = () => {
-        console.log('Group chat WebSocket closed');
-        setWsRef(null);
-      };
-      
-      // Cleanup on unmount or tab change
-      return () => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.close();
-        }
-      };
+        };
+        
+        ws.onerror = (error) => {
+          console.error('WebSocket error:', error);
+          setError('Chat connection error. Please try refreshing the page.');
+        };
+        
+        ws.onclose = (event) => {
+          console.log('Group chat WebSocket closed with code:', event.code);
+          setWsRef(null);
+          
+          // Try to reconnect if this wasn't a clean close and the tab is visible
+          if (activeTab === 'chat' && document.visibilityState !== "hidden" && 
+              event.code !== 1000 && event.code !== 1001) {
+            console.log("Scheduling chat WebSocket reconnection");
+            setTimeout(() => {
+              if (activeTab === 'chat' && document.visibilityState !== "hidden") {
+                // Force a re-render of this effect by changing a dependency
+                setActiveTab('chat');
+              }
+            }, 3000);
+          }
+        };
+        
+        // Cleanup on unmount or tab change
+        return () => {
+          if (ws && ws.readyState !== WebSocket.CLOSED) {
+            ws.close();
+          }
+        };
+      } catch (err) {
+        console.error("Failed to create chat WebSocket connection:", err);
+        setError('Failed to connect to chat. Please try refreshing the page.');
+        
+        // Try to reconnect after some time
+        setTimeout(() => {
+          if (activeTab === 'chat' && document.visibilityState !== "hidden") {
+            setActiveTab('details');
+            setTimeout(() => setActiveTab('chat'), 100);
+          }
+        }, 5000);
+        
+        // Return empty cleanup function
+        return () => {};
+      }
     }
   }, [activeTab, isMember, groupId]);
 
   const fetchChatMessages = async () => {
     try {
       setIsLoadingChat(true);
-      const response = await fetch(`http://localhost:8080/api/group/${groupId}/messages`, {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      const response = await fetch(`${backendUrl}/api/group/${groupId}/messages`, {
         credentials: 'include',
       });
       
@@ -316,13 +452,22 @@ export default function GroupDetails() {
     } catch (err) {
       console.error('Error sending message:', err);
       setError('Failed to send message. Please try refreshing the page.');
+      
+      // If sending failed, try to reconnect
+      if (wsRef.readyState !== WebSocket.OPEN) {
+        setWsRef(null);
+        // Force reconnection
+        setActiveTab('details');
+        setTimeout(() => setActiveTab('chat'), 100);
+      }
     }
   };
 
   const fetchAvailableUsers = async () => {
     try {
       // Use our new endpoint to fetch available users
-      const response = await fetch(`http://localhost:8080/api/group/${groupId}/available-users`, {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      const response = await fetch(`${backendUrl}/api/group/${groupId}/available-users`, {
         credentials: "include",
       });
       
@@ -349,7 +494,8 @@ export default function GroupDetails() {
     setInviteSuccess(null);
     
     try {
-      const response = await fetch(`http://localhost:8080/api/group/${groupId}/invite`, {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      const response = await fetch(`${backendUrl}/api/group/${groupId}/invite`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -386,7 +532,8 @@ export default function GroupDetails() {
     
     try {
       setIsLoading(true);
-      const response = await fetch(`http://localhost:8080/api/group/${groupId}/leave`, {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      const response = await fetch(`${backendUrl}/api/group/${groupId}/leave`, {
         method: "POST",
         credentials: "include",
       });
@@ -409,7 +556,8 @@ export default function GroupDetails() {
       setRequestActionLoading(requestId);
       setError(null);
       
-      const response = await fetch(`http://localhost:8080/api/group-requests/${requestId}/${status}`, {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      const response = await fetch(`${backendUrl}/api/group-requests/${requestId}/${status}`, {
         method: "POST",
         credentials: "include",
       });
@@ -438,21 +586,46 @@ export default function GroupDetails() {
       setInvitationActionLoading(invitationId);
       setError(null);
       
-      const response = await fetch(`http://localhost:8080/api/group-invitations/${invitationId}/${decision}`, {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      
+      // Use correct endpoint for admin approval/decline of invitations
+      const response = await fetch(`${backendUrl}/api/group-admin-invitations/${invitationId}/${decision}`, {
         method: "POST",
         credentials: "include",
       });
       
       if (!response.ok) {
-        throw new Error(`HTTP error! Status: ${response.status}`);
+        // Try to get error details from response
+        let errorMessage = `HTTP error! Status: ${response.status}`;
+        try {
+          const errorData = await response.text();
+          if (errorData) {
+            errorMessage = errorData;
+          }
+        } catch (parseError) {
+          console.error('Failed to parse error response:', parseError);
+        }
+        throw new Error(errorMessage);
       }
+      
+      // Show success message
+      setInviteSuccess(
+        decision === 'approve' 
+          ? "Invitation approved successfully." 
+          : "Invitation declined successfully."
+      );
+      
+      // Clear success message after a delay
+      setTimeout(() => {
+        setInviteSuccess(null);
+      }, 3000);
       
       // Update the pending invitations list
       fetchPendingInvitations();
       
     } catch (err) {
       console.error(`Failed to ${decision} invitation:`, err);
-      setError(`Failed to ${decision} the invitation. Please try again.`);
+      setError(`Failed to ${decision} the invitation. ${err.message || 'Please try again.'}`);
     } finally {
       setInvitationActionLoading(null);
     }
@@ -660,8 +833,8 @@ export default function GroupDetails() {
                   <Calendar className="h-5 w-5 mr-2 inline-block" />
                   Events
                   {eventNotificationCount > 0 && (
-                    <span className="absolute top-2 right-1 bg-red-500 text-white text-xs font-bold rounded-full h-5 w-5 flex items-center justify-center">
-                      {eventNotificationCount}
+                    <span className="absolute -top-1 -right-1 bg-red-500 text-white text-xs font-bold rounded-full min-w-[1.25rem] h-5 px-1 flex items-center justify-center">
+                      {eventNotificationCount > 99 ? '99+' : eventNotificationCount}
                     </span>
                   )}
                 </button>

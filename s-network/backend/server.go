@@ -28,11 +28,39 @@ var (
 // CORS middleware function with proper error handling
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Always set CORS headers
-		w.Header().Set("Access-Control-Allow-Origin", "http://localhost:3000")
+		// Get the Origin header
+		origin := r.Header.Get("Origin")
+
+		// List of allowed origins
+		allowedOrigins := []string{
+			"http://localhost:3000",
+			"http://127.0.0.1:3000",
+			// Add any additional origins here as needed
+		}
+
+		// Check if the origin is allowed
+		originAllowed := false
+		for _, allowedOrigin := range allowedOrigins {
+			if origin == allowedOrigin {
+				originAllowed = true
+				break
+			}
+		}
+
+		// Set CORS headers
+		if originAllowed {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		} else if origin != "" {
+			// If we have an origin but it's not in our allowed list,
+			// just allow localhost:3000 as a fallback
+			w.Header().Set("Access-Control-Allow-Origin", "http://localhost:3000")
+		}
+
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, Cache-Control, Pragma")
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		// Add max age header to reduce preflight requests
+		w.Header().Set("Access-Control-Max-Age", "86400") // 24 hours
 
 		// Handle preflight OPTIONS requests
 		if r.Method == "OPTIONS" {
@@ -161,11 +189,14 @@ func init() {
 	// Initialize chat system
 	handlers.InitChat()
 
+	// Initialize notification system
+	handlers.InitNotifications()
+
 	// Initialize private messaging system
 	handlers.InitPrivateMessages()
 
-	// Initialize improved private messaging
-	// handlers.InitImprovedPrivateMessages()
+	// Initialize events system
+	handlers.InitEvents()
 
 	// Log the initialization completion
 	log.Printf("Server initialization completed successfully")
@@ -274,24 +305,25 @@ func main() {
 	authRouter.HandleFunc("/group/{id:[0-9]+}/join", handlers.RequestToJoinGroup).Methods("POST", "OPTIONS")
 	authRouter.HandleFunc("/group/{id:[0-9]+}/settings", handlers.UpdateInvitationRequireAdminApproval).Methods("POST", "OPTIONS")
 	authRouter.HandleFunc("/group/{id:[0-9]+}/pending-invitations", handlers.GetGroupPendingAdminInvitations).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/group-admin-invitations/{id:[0-9]+}/{decision:approve|decline}", handlers.RespondToAdminInvitation).Methods("POST", "OPTIONS")
 	authRouter.HandleFunc("/browse/group", handlers.GetAllPublicGroups).Methods("GET", "OPTIONS")
+
+	// Group events routes
+	authRouter.HandleFunc("/group/{id:[0-9]+}/events", handlers.GetGroupEvents).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/group/{id:[0-9]+}/events", handlers.CreateEvent).Methods("POST", "OPTIONS")
+	authRouter.HandleFunc("/group/events/{id:[0-9]+}", handlers.GetEvent).Methods("GET", "OPTIONS")
+	authRouter.HandleFunc("/group/events/{id:[0-9]+}", handlers.DeleteEvent).Methods("DELETE", "OPTIONS")
+	authRouter.HandleFunc("/group/events/{id:[0-9]+}/respond", handlers.RespondToEvent).Methods("POST", "OPTIONS")
+	authRouter.HandleFunc("/event-notifications", handlers.GetEventNotifications).Methods("GET", "OPTIONS")
+	// WebSocket endpoint for real-time event updates
+	authRouter.HandleFunc("/group/{id:[0-9]+}/events/ws", handlers.HandleEventsWebSocket)
 
 	// Group chat routes
 	authRouter.HandleFunc("/group/{id:[0-9]+}/chat", handlers.HandleGroupChat)
 	authRouter.HandleFunc("/group/{id:[0-9]+}/messages", handlers.GetGroupMessages).Methods("GET", "OPTIONS")
 
-	// Add a public route for the improved private messages
-	// r.HandleFunc("/api/public/improved-messages", handlers.HandleGetImprovedPrivateMessages).Methods("GET", "OPTIONS")
-
-	// 404 Handler for undefined routes
-	r.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(map[string]string{
-			"error":   "Not Found",
-			"message": "The requested endpoint does not exist",
-		})
-	})
+	// 404 Handler for undefined routes - ensure it also handles CORS properly
+	r.NotFoundHandler = create404Handler()
 
 	// Start server
 	port := 8080
@@ -299,4 +331,35 @@ func main() {
 	if err := http.ListenAndServe(fmt.Sprintf(":%d", port), r); err != nil {
 		log.Fatalf("Failed to start server: %v", err)
 	}
+}
+
+// create404Handler returns a handler for 404 errors that properly handles CORS
+func create404Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Make sure CORS headers are set here too
+		origin := r.Header.Get("Origin")
+		if origin == "http://localhost:3000" || origin == "http://127.0.0.1:3000" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		} else {
+			w.Header().Set("Access-Control-Allow-Origin", "http://localhost:3000")
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, Cache-Control, Pragma")
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+
+		// Handle preflight requests
+		if r.Method == "OPTIONS" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		// Normal 404 response for non-OPTIONS requests
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{
+			"error":   "Not Found",
+			"message": "The requested endpoint does not exist",
+			"path":    r.URL.Path,
+		})
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -16,6 +17,8 @@ type NotificationType string
 const (
 	// NotificationTypeInvitation for group invitations
 	NotificationTypeInvitation NotificationType = "invitation"
+	// NotificationTypeInvitationUpdate for group invitation updates (admin approvals/declines)
+	NotificationTypeInvitationUpdate NotificationType = "invitation_update"
 )
 
 // Notification represents a notification message
@@ -220,6 +223,26 @@ func SendInvitationNotification(userID int, invitation map[string]interface{}) {
 	}
 
 	BroadcastNotification(userID, notification)
+}
+
+// SendInvitationUpdateNotification sends a notification about invitation updates to group admins
+func SendInvitationUpdateNotification(groupID int, adminIDs []int, updateData map[string]interface{}) {
+	// Add group ID to the update data
+	updateData["group_id"] = groupID
+
+	notification := Notification{
+		Type:        NotificationTypeInvitationUpdate,
+		Content:     updateData,
+		Timestamp:   time.Now(),
+		IsRead:      false,
+		RedirectURL: "/group/" + strconv.Itoa(groupID),
+	}
+
+	// Send to all admins
+	for _, adminID := range adminIDs {
+		notification.UserID = adminID
+		BroadcastNotification(adminID, notification)
+	}
 }
 
 // InitNotifications initializes notification-related functionality

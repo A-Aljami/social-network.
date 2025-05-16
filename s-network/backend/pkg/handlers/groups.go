@@ -315,35 +315,46 @@ func InviteToGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check if the inviter is a member of the group (not just admin)
+	// Check if the inviter is a member of the group
 	var isMember bool
-	var isAdmin bool
-	var requireAdminApproval bool
-	err = db.QueryRow(`
-		SELECT 
-			EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?),
-			EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ? AND is_admin = TRUE),
-			g.require_admin_approval
-		FROM groups g
-		WHERE g.id = ?
-	`, groupID, inviterID, groupID, inviterID, groupID).Scan(&isMember, &isAdmin, &requireAdminApproval)
-
-	if err != nil {
-		log.Printf("Failed to check membership: %v", err)
-		http.Error(w, "Failed to invite user", http.StatusInternalServerError)
-		return
-	}
-
-	if !isMember {
-		http.Error(w, "You must be a member of this group to invite others", http.StatusForbidden)
-		return
-	}
-
-	// Check if user already a member
-	var isUserMember bool
 	err = db.QueryRow(`
 		SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?)
-	`, groupID, req.UserID).Scan(&isUserMember)
+	`, groupID, inviterID).Scan(&isMember)
+
+	if err != nil || !isMember {
+		http.Error(w, "You are not authorized to invite users to this group", http.StatusForbidden)
+		return
+	}
+
+	// Check if the inviter is an admin
+	var isAdmin bool
+	err = db.QueryRow(`
+		SELECT is_admin FROM group_members WHERE group_id = ? AND user_id = ?
+	`, groupID, inviterID).Scan(&isAdmin)
+
+	if err != nil {
+		log.Printf("Failed to check admin status: %v", err)
+		http.Error(w, "Failed to invite user", http.StatusInternalServerError)
+		return
+	}
+
+	// Check if the group requires admin approval for invitations
+	var requireAdminApproval bool
+	err = db.QueryRow(`
+		SELECT require_admin_approval FROM groups WHERE id = ?
+	`, groupID).Scan(&requireAdminApproval)
+
+	if err != nil {
+		log.Printf("Failed to check group settings: %v", err)
+		http.Error(w, "Failed to invite user", http.StatusInternalServerError)
+		return
+	}
+
+	// Check if the user is already a member of the group
+	var isMemberAlready bool
+	err = db.QueryRow(`
+		SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?)
+	`, groupID, req.UserID).Scan(&isMemberAlready)
 
 	if err != nil {
 		log.Printf("Failed to check membership: %v", err)
@@ -351,12 +362,12 @@ func InviteToGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if isUserMember {
+	if isMemberAlready {
 		http.Error(w, "User is already a member of this group", http.StatusBadRequest)
 		return
 	}
 
-	// Check if invitation already exists
+	// Check if the user already has a pending invitation
 	var invitationExists bool
 	err = db.QueryRow(`
 		SELECT EXISTS(SELECT 1 FROM group_invitations WHERE group_id = ? AND user_id = ? AND status = 'pending')
@@ -433,6 +444,79 @@ func InviteToGroup(w http.ResponseWriter, r *http.Request) {
 
 		// Send the notification
 		SendInvitationNotification(req.UserID, invitationData)
+	} else if invitationStatus == "pending_admin_approval" {
+		// If the invitation needs admin approval, notify admins
+		// Get all admin IDs for this group
+		rows, err := db.Query(`
+			SELECT user_id FROM group_members 
+			WHERE group_id = ? AND is_admin = TRUE
+		`, groupID)
+
+		if err != nil {
+			log.Printf("Failed to get group admins: %v", err)
+		} else {
+			defer rows.Close()
+
+			var adminIDs []int
+			for rows.Next() {
+				var adminID int
+				if err := rows.Scan(&adminID); err == nil {
+					adminIDs = append(adminIDs, adminID)
+				}
+			}
+
+			if len(adminIDs) > 0 {
+				// Get invited user info
+				var invitedFirstName, invitedLastName string
+				var invitedNickname sql.NullString
+
+				err = db.QueryRow(`
+					SELECT first_name, last_name, nickname FROM users WHERE id = ?
+				`, req.UserID).Scan(&invitedFirstName, &invitedLastName, &invitedNickname)
+
+				var invitedName string
+				if err != nil {
+					invitedName = "Unknown User"
+				} else {
+					if invitedNickname.Valid && invitedNickname.String != "" {
+						invitedName = invitedNickname.String
+					} else {
+						invitedName = invitedFirstName + " " + invitedLastName
+					}
+				}
+
+				// Get inviter name
+				var inviterFirstName, inviterLastName string
+				var inviterNickname sql.NullString
+
+				err = db.QueryRow(`
+					SELECT first_name, last_name, nickname FROM users WHERE id = ?
+				`, inviterID).Scan(&inviterFirstName, &inviterLastName, &inviterNickname)
+
+				var inviterName string
+				if err != nil {
+					inviterName = "Unknown User"
+				} else {
+					if inviterNickname.Valid && inviterNickname.String != "" {
+						inviterName = inviterNickname.String
+					} else {
+						inviterName = inviterFirstName + " " + inviterLastName
+					}
+				}
+
+				// Create update data
+				updateData := map[string]interface{}{
+					"action":            "new_invitation",
+					"invited_user_id":   req.UserID,
+					"invited_user_name": invitedName,
+					"inviter_id":        inviterID,
+					"inviter_name":      inviterName,
+				}
+
+				// Send notification to all admins
+				SendInvitationUpdateNotification(groupID, adminIDs, updateData)
+			}
+		}
 	}
 
 	// Prepare response message
@@ -526,6 +610,64 @@ func RespondToInvitation(w http.ResponseWriter, r *http.Request) {
 			log.Printf("Failed to add user to group: %v", err)
 			http.Error(w, "Failed to join group", http.StatusInternalServerError)
 			return
+		}
+	}
+
+	// Get user info for notification
+	var userFirstName, userLastName string
+	var userNickname sql.NullString
+
+	err = db.QueryRow(`
+		SELECT first_name, last_name, nickname FROM users WHERE id = ?
+	`, userID).Scan(&userFirstName, &userLastName, &userNickname)
+
+	var userName string
+	if err != nil {
+		userName = "Unknown User"
+	} else {
+		if userNickname.Valid && userNickname.String != "" {
+			userName = userNickname.String
+		} else {
+			userName = userFirstName + " " + userLastName
+		}
+	}
+
+	// Get group name
+	var groupName string
+	err = db.QueryRow("SELECT title FROM groups WHERE id = ?", groupID).Scan(&groupName)
+	if err != nil {
+		groupName = "Unknown Group"
+	}
+
+	// Get all admin IDs for this group
+	rows, err := db.Query(`
+		SELECT user_id FROM group_members 
+		WHERE group_id = ? AND is_admin = TRUE
+	`, groupID)
+
+	if err == nil {
+		defer rows.Close()
+
+		var adminIDs []int
+		for rows.Next() {
+			var adminID int
+			if err := rows.Scan(&adminID); err == nil {
+				adminIDs = append(adminIDs, adminID)
+			}
+		}
+
+		if len(adminIDs) > 0 {
+			// Create update data
+			updateData := map[string]interface{}{
+				"action":        statusStr + "ed",
+				"invitation_id": invitationID,
+				"user_id":       userID,
+				"user_name":     userName,
+				"message":       userName + " has " + statusStr + "ed the invitation to join " + groupName,
+			}
+
+			// Send notification to all admins
+			SendInvitationUpdateNotification(groupID, adminIDs, updateData)
 		}
 	}
 
@@ -1608,6 +1750,78 @@ func RespondToAdminInvitation(w http.ResponseWriter, r *http.Request) {
 
 		// Send the notification
 		SendInvitationNotification(invitation.UserID, invitationData)
+	}
+
+	// Get invited user info for admin notification
+	var invitedFirstName, invitedLastName string
+	var invitedNickname sql.NullString
+
+	err = db.QueryRow(`
+		SELECT first_name, last_name, nickname FROM users WHERE id = ?
+	`, invitation.UserID).Scan(&invitedFirstName, &invitedLastName, &invitedNickname)
+
+	var invitedName string
+	if err != nil {
+		invitedName = "Unknown User"
+	} else {
+		if invitedNickname.Valid && invitedNickname.String != "" {
+			invitedName = invitedNickname.String
+		} else {
+			invitedName = invitedFirstName + " " + invitedLastName
+		}
+	}
+
+	// Get admin name
+	var adminFirstName, adminLastName string
+	var adminNickname sql.NullString
+
+	err = db.QueryRow(`
+		SELECT first_name, last_name, nickname FROM users WHERE id = ?
+	`, adminID).Scan(&adminFirstName, &adminLastName, &adminNickname)
+
+	var adminName string
+	if err != nil {
+		adminName = "Unknown Admin"
+	} else {
+		if adminNickname.Valid && adminNickname.String != "" {
+			adminName = adminNickname.String
+		} else {
+			adminName = adminFirstName + " " + adminLastName
+		}
+	}
+
+	// Get all admin IDs for this group
+	rows, err := db.Query(`
+		SELECT user_id FROM group_members 
+		WHERE group_id = ? AND is_admin = TRUE AND user_id != ?
+	`, groupID, adminID) // Exclude the admin who made the decision
+
+	if err == nil {
+		defer rows.Close()
+
+		var adminIDs []int
+		for rows.Next() {
+			var otherAdminID int
+			if err := rows.Scan(&otherAdminID); err == nil {
+				adminIDs = append(adminIDs, otherAdminID)
+			}
+		}
+
+		if len(adminIDs) > 0 {
+			// Create update data
+			updateData := map[string]interface{}{
+				"action":            decision + "d",
+				"invitation_id":     invitationID,
+				"invited_user_id":   invitation.UserID,
+				"invited_user_name": invitedName,
+				"admin_id":          adminID,
+				"admin_name":        adminName,
+				"message":           adminName + " has " + decision + "d the invitation for " + invitedName,
+			}
+
+			// Send notification to all other admins
+			SendInvitationUpdateNotification(groupID, adminIDs, updateData)
+		}
 	}
 
 	message := "Invitation approved. The user can now accept it."
