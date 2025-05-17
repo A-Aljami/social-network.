@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { CalendarDays, Clock, User, Plus, Trash2, Check, X, Loader2, Users, ChevronDown, ChevronUp, Bell } from '../../components/icons';
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
@@ -49,9 +49,7 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
   // WebSocket reference
   const wsRef = useRef<WebSocket | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
-  const [hasNewEvents, setHasNewEvents] = useState(false);
-  const [recentActivity, setRecentActivity] = useState<string | null>(null);
-  const [notificationFlash, setNotificationFlash] = useState(false);
+  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   // Create event form state
   const [title, setTitle] = useState('');
@@ -60,180 +58,33 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
   const [eventTime, setEventTime] = useState<Date | null>(new Date());
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [eventActionLoading, setEventActionLoading] = useState<number | null>(null);
-  const [notificationCount, setNotificationCount] = useState(0);
-
-  // Handle WebSocket events
-  const handleNewEventWs = (data: any) => {
-    if (!data.event) return;
-    
-    setEvents(prevEvents => {
-      // Check if this event already exists
-      const exists = prevEvents.some(event => event.id === data.event.id);
-      if (exists) return prevEvents;
-      
-      // Add the new event
-      const newEvent = data.event;
-      setHasNewEvents(true);
-      setRecentActivity(`${data.user_name || 'Someone'} created a new event: "${newEvent.title}"`);
-      setTimeout(() => setRecentActivity(null), 5000);
-      
-      return [newEvent, ...prevEvents];
-    });
-  };
   
-  const handleEventResponseWs = (data: any) => {
-    if (!data.event || !data.event_id) return;
-    
-    setEvents(prevEvents => 
-      prevEvents.map(event => 
-        event.id === data.event_id
-          ? {
-              ...event,
-              going_count: data.event.going_count,
-              not_going_count: data.event.not_going_count
-            }
-          : event
-      )
-    );
-    
-    // Update event details if currently viewing this event
-    if (expandedEventId === data.event_id && eventDetails) {
-      fetchEventDetails(data.event_id);
-    }
-    
-    setRecentActivity(`${data.user_name || 'Someone'} is ${data.response} to "${data.event.title}"`);
-    setTimeout(() => setRecentActivity(null), 5000);
-  };
+  // Track component visibility
+  const [isVisible, setIsVisible] = useState(true);
+  const componentRef = useRef<HTMLDivElement>(null);
+
+  // Reference to track the last fetch time to avoid overlapping requests
+  const lastFetchTimeRef = useRef<number>(0);
   
-  const handleEventDeleted = (data: any) => {
-    if (!data.event_id) return;
-    
-    setEvents(prevEvents => prevEvents.filter(event => event.id !== data.event_id));
-    
-    // Reset expanded event if it was the deleted one
-    if (expandedEventId === data.event_id) {
-      setExpandedEventId(null);
-      setEventDetails(null);
+  // Memoize the fetchEvents function to avoid recreating it on each render
+  const fetchEvents = useCallback(async (isAutoRefresh = false) => {
+    // Prevent multiple fetches within a short time period
+    const now = Date.now();
+    if (isAutoRefresh && now - lastFetchTimeRef.current < 5000) {
+      console.log('Skipping event fetch - too soon since last fetch');
+      return;
     }
     
-    setRecentActivity(`${data.user_name || 'Someone'} deleted event: "${data.event?.title || 'Unknown event'}"`);
-    setTimeout(() => setRecentActivity(null), 5000);
-  };
-
-  // Setup WebSocket connection
-  useEffect(() => {
-    if (isMember && userId) {
-      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
-      const wsUrl = backendUrl.replace(/^http/, 'ws');
-      const socket = new WebSocket(`${wsUrl}/api/group/${groupId}/events/ws`);
-      
-      socket.onopen = () => {
-        console.log('WebSocket connection established for events');
-        setWsConnected(true);
-      };
-      
-      socket.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          console.log('WebSocket message received:', data);
-          
-          switch (data.type) {
-            case 'new_event':
-              handleNewEventWs(data);
-              break;
-            case 'event_response':
-              handleEventResponseWs(data);
-              break;
-            case 'event_deleted':
-              handleEventDeleted(data);
-              break;
-            case 'notification_count':
-              setNotificationCount(data.count || 0);
-              break;
-            case 'notification_count_update':
-              // Only increment notification count if the current user didn't create the event
-              if (data.event && data.event.creator_id !== userId) {
-                // Increment the notification count
-                setNotificationCount(prevCount => prevCount + 1);
-                
-                // Show notification flash animation
-                setNotificationFlash(true);
-                setTimeout(() => setNotificationFlash(false), 2000);
-                
-                // Show activity message if we have event title
-                if (data.event.title) {
-                  setRecentActivity(`New event notification: "${data.event.title}"`);
-                  setTimeout(() => setRecentActivity(null), 5000);
-                }
-                
-                // Set flag to show refresh button
-                setHasNewEvents(true);
-              }
-              break;
-            case 'notification_count_refresh':
-              // Refresh notification count when events are deleted
-              fetchNotificationCount();
-              break;
-            case 'global_notification_update':
-              // Refresh notification count when events are created in any group
-              fetchNotificationCount();
-              
-              // If we're in a group that might have new events, set the flag to show the refresh button
-              // This is more user-friendly than automatically refreshing without user consent
-              setHasNewEvents(true);
-              break;
-            default:
-              console.log('Unknown message type:', data.type);
-          }
-        } catch (error) {
-          console.error('Error parsing WebSocket message:', error);
-        }
-      };
-      
-      socket.onclose = () => {
-        console.log('WebSocket connection closed');
-        setWsConnected(false);
-      };
-      
-      socket.onerror = (error) => {
-        console.error('WebSocket error:', error);
-      };
-      
-      wsRef.current = socket;
-      
-      // Cleanup on unmount
-      return () => {
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.close();
-        }
-      };
-    }
-  }, [groupId, isMember, userId]);
-
-  // Fetch data on component mount
-  useEffect(() => {
-    if (isMember) {
-      fetchEvents();
-      fetchNotificationCount();
-      
-      // Set up a polling interval as fallback for WebSockets
-      // This ensures notifications are updated even if WebSockets fail
-      const notificationInterval = setInterval(() => {
-        fetchNotificationCount();
-      }, 30000); // Check every 30 seconds
-      
-      return () => {
-        clearInterval(notificationInterval);
-      };
-    }
-  }, [groupId, isMember]);
-
-  // Fetch events for the group
-  const fetchEvents = async () => {
+    lastFetchTimeRef.current = now;
+    
     try {
-      setIsLoading(true);
       const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
       console.log(`Fetching events from: ${backendUrl}/api/group/${groupId}/events`);
+      
+      // Only show loading indicator for initial load, not for refreshes
+      if (events.length === 0) {
+        setIsLoading(true);
+      }
       
       const response = await fetch(`${backendUrl}/api/group/${groupId}/events`, {
         credentials: 'include',
@@ -252,41 +103,208 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
 
       const data = await response.json();
       console.log('Events data:', data);
+      
+      // Update events with new data
       setEvents(Array.isArray(data) ? data : []);
-      setHasNewEvents(false);
+      
     } catch (error) {
       console.error('Failed to fetch events:', error);
-      setError(`Failed to load events: ${error.message}`);
-      // Set events to empty array to avoid null references
-      setEvents([]);
+      // Only show error for manual refreshes, not auto-refreshes
+      if (!isAutoRefresh) {
+        setError(`Failed to load events: ${error.message}`);
+      }
+      // Don't change events array on error for auto-refreshes
+      if (events.length === 0) {
+        setEvents([]);
+      }
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [events, groupId]);
 
-  // Fetch notification count
-  const fetchNotificationCount = async () => {
-    try {
-      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
-      const response = await fetch(`${backendUrl}/api/event-notifications`, {
-        credentials: 'include',
-      });
 
-      if (response.ok) {
-        const data = await response.json();
-        setNotificationCount(data.count || 0);
-        
-        // Check if this specific group has notifications
-        if (data.group_counts && data.group_counts[groupId.toString()] > 0) {
-          // If we're on the group page that has new notifications, highlight it
-          setNotificationFlash(true);
-          setTimeout(() => setNotificationFlash(false), 2000);
+  // WebSocket heartbeat to keep the connection alive
+  useEffect(() => {
+    if (wsRef.current && wsConnected) {
+      const heartbeatInterval = setInterval(() => {
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          console.log('Sending heartbeat ping');
+          wsRef.current.send(JSON.stringify({ type: 'ping' }));
         }
-      }
-    } catch (error) {
-      console.error('Failed to fetch notification count:', error);
+      }, 15000); // Send heartbeat every 15 seconds
+      
+      return () => clearInterval(heartbeatInterval);
+    }
+  }, [wsConnected]);
+
+  // Auto-refresh events every 30 seconds
+  useEffect(() => {
+    if (isMember) {
+      // Set up a polling interval for events
+      const eventCheckInterval = setInterval(() => {
+        // Check for new events every 30 seconds
+        console.log("Auto-checking for new events");
+        fetchEvents(true); // true flag indicates this is an auto-refresh
+      }, 3000); // Check every 30 seconds
+      
+      return () => {
+        clearInterval(eventCheckInterval);
+      };
+    }
+  }, [isMember, fetchEvents]);
+
+  // Handle WebSocket events
+  const handleNewEventWs = (data: any) => {
+    if (!data.event) return;
+    
+    // Immediately add new event without waiting for refresh
+    const newEvent = {
+      ...data.event,
+      user_response: '',  // Initialize with empty response for new events
+      going_count: data.event.going_count || 0,
+      not_going_count: data.event.not_going_count || 0
+    };
+    
+    // Check if this event already exists
+    setEvents(prevEvents => {
+      const exists = prevEvents.some(event => event.id === data.event.id);
+      if (exists) return prevEvents;
+      
+      // Add the new event to the top of the list
+      return [newEvent, ...prevEvents];
+    });
+  };
+  
+  const handleEventResponseWs = (data: any) => {
+    if (!data.event_id) return;
+    
+    setEvents(prevEvents => 
+      prevEvents.map(event => 
+        event.id === data.event_id
+          ? {
+              ...event,
+              going_count: data.event?.going_count !== undefined ? data.event.going_count : event.going_count,
+              not_going_count: data.event?.not_going_count !== undefined ? data.event.not_going_count : event.not_going_count,
+              // Update user_response if it's the current user
+              user_response: data.user_id === userId ? data.response : event.user_response
+            }
+          : event
+      )
+    );
+    
+    // Update event details if currently viewing this event
+    if (expandedEventId === data.event_id && eventDetails) {
+      fetchEventDetails(data.event_id);
     }
   };
+  
+  const handleEventDeleted = (data: any) => {
+    if (!data.event_id) return;
+    
+    setEvents(prevEvents => prevEvents.filter(event => event.id !== data.event_id));
+    
+    // Reset expanded event if it was the deleted one
+    if (expandedEventId === data.event_id) {
+      setExpandedEventId(null);
+      setEventDetails(null);
+    }
+  };
+
+  // Setup WebSocket connection
+  useEffect(() => {
+    if (isMember && userId) {
+      // Immediately fetch events when component mounts
+      fetchEvents();      
+      const setupWebSocket = () => {
+        const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+        const wsUrl = backendUrl.replace(/^http/, 'ws');
+        
+        // Include user_id directly in the WebSocket URL for authentication
+        const socket = new WebSocket(`${wsUrl}/api/group/${groupId}/events/ws?user_id=${userId}`);
+        
+        socket.onopen = () => {
+          console.log('WebSocket connection established for events');
+          setWsConnected(true);
+          
+          // If we had a reconnect timeout, clear it
+          if (reconnectTimeoutRef.current) {
+            clearTimeout(reconnectTimeoutRef.current);
+            reconnectTimeoutRef.current = null;
+          }
+          
+          // Initial message to associate this connection with the group and user
+          socket.send(JSON.stringify({
+            type: 'initialize',
+            user_id: userId,
+            group_id: groupId
+          }));
+        };
+        
+        socket.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            console.log('WebSocket message received:', data);
+            
+            switch (data.type) {
+              case 'new_event':
+                handleNewEventWs(data);
+                break;
+              case 'event_response':
+                handleEventResponseWs(data);
+                break;
+              case 'event_deleted':
+                handleEventDeleted(data);
+                break;
+              case 'ping':
+                // Respond with pong to keep connection alive
+                socket.send(JSON.stringify({ type: 'pong' }));
+                break;
+              default:
+                console.log('Unknown message type:', data.type);
+            }
+          } catch (error) {
+            console.error('Error parsing WebSocket message:', error);
+          }
+        };
+        
+        socket.onclose = (event) => {
+          console.log('WebSocket connection closed', event);
+          setWsConnected(false);
+          
+          // Attempt to reconnect with exponential backoff
+          if (!event.wasClean) {
+            const reconnectDelay = Math.min(30000, (reconnectTimeoutRef.current ? 50 : 10) * 1.5);
+            console.log(`Attempting to reconnect in ${reconnectDelay/1000} seconds`);
+            
+            reconnectTimeoutRef.current = setTimeout(() => {
+              if (wsRef.current?.readyState !== WebSocket.OPEN) {
+                setupWebSocket();
+              }
+            }, reconnectDelay);
+          }
+        };
+        
+        socket.onerror = (error) => {
+          console.error('WebSocket error:', error);
+        };
+        
+        wsRef.current = socket;
+      };
+      
+      setupWebSocket();
+      
+      // Cleanup on unmount
+      return () => {
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.close();
+        }
+        
+        if (reconnectTimeoutRef.current) {
+          clearTimeout(reconnectTimeoutRef.current);
+        }
+      };
+    }
+  }, [groupId, isMember, userId, fetchEvents]);
 
   // Fetch event details
   const fetchEventDetails = async (eventId: number) => {
@@ -323,9 +341,6 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
       const data = await response.json();
       console.log('Event details data:', data);
       setEventDetails(data);
-      
-      // Refresh notification count after viewing details (as it marks as read)
-      fetchNotificationCount();
     } catch (error) {
       console.error('Failed to fetch event details:', error);
       setError(`Failed to load event details: ${error.message}`);
@@ -365,18 +380,26 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
         throw new Error(`Server error: ${result.status} - ${errorText || result.statusText}`);
       }
 
+      let responseData;
+      try {
+        responseData = await result.json();
+      } catch (e) {
+        console.log('Response was not JSON, using calculated counts');
+        responseData = {};
+      }
+      
       // Show success message
       setError(`Successfully marked as ${response === 'going' ? 'going' : 'not going'}`);
-      setTimeout(() => setError(null), 3000);
+      setTimeout(() => setError(null), 300);
       
-      // Update the local events state
+      // Update the local events state with the server response data
       setEvents(prevEvents =>
         prevEvents.map(event =>
           event.id === eventId
             ? {
                 ...event,
                 user_response: response,
-                going_count:
+                going_count: responseData.going_count !== undefined ? responseData.going_count : (
                   response === 'going'
                     ? event.user_response === 'going'
                       ? event.going_count
@@ -385,8 +408,9 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
                       : event.going_count + 1
                     : event.user_response === 'going'
                     ? event.going_count - 1
-                    : event.going_count,
-                not_going_count:
+                    : event.going_count
+                ),
+                not_going_count: responseData.not_going_count !== undefined ? responseData.not_going_count : (
                   response === 'not_going'
                     ? event.user_response === 'not_going'
                       ? event.not_going_count
@@ -395,7 +419,8 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
                       : event.not_going_count + 1
                     : event.user_response === 'not_going'
                     ? event.not_going_count - 1
-                    : event.not_going_count,
+                    : event.not_going_count
+                ),
               }
             : event
         )
@@ -476,7 +501,7 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
       
       // Show success message
       setError('Event created successfully!');
-      setTimeout(() => setError(null), 3000);
+      setTimeout(() => setError(null), 300);
       
       // Refresh events
       fetchEvents();
@@ -519,7 +544,7 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
       
       // Show success message
       setError('Event deleted successfully!');
-      setTimeout(() => setError(null), 3000);
+      setTimeout(() => setError(null), 300);
       
       // Remove event from list
       setEvents(events.filter(event => event.id !== eventId));
@@ -568,22 +593,11 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
   }
 
   return (
-    <div>
+    <div ref={componentRef}>
       <div className="flex items-center justify-between mb-6">
         <div className="flex items-center">
           <CalendarDays className="h-6 w-6 text-gray-500 mr-2" />
           <h2 className="text-xl font-semibold text-gray-900">Events</h2>
-          {notificationCount > 0 && (
-            <div 
-              className={`ml-2 ${notificationFlash ? 'animate-bounce bg-red-600' : 'bg-red-500'} text-white text-xs font-bold px-2 py-1 rounded-full flex items-center transition-colors duration-300`}
-              onClick={() => fetchEvents()}
-              title="Click to refresh events"
-              style={{ cursor: 'pointer' }}
-            >
-              <Bell className={`h-3 w-3 mr-1 ${notificationFlash ? 'animate-ping' : ''}`} />
-              {notificationCount} new
-            </div>
-          )}
           {wsConnected && (
             <div className="ml-2 bg-green-500 text-white text-xs font-bold px-2 py-1 rounded-full">
               Live
@@ -600,12 +614,6 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
         </button>
       </div>
 
-      {recentActivity && (
-        <div className="bg-blue-50 border border-blue-200 text-blue-700 px-4 py-3 rounded relative mb-6 animate-pulse">
-          {recentActivity}
-        </div>
-      )}
-
       {error && (
         <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative mb-6">
           {error}
@@ -615,18 +623,6 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
           >
             <X className="h-5 w-5" />
           </button>
-        </div>
-      )}
-
-      {hasNewEvents && !isLoading && (
-        <div 
-          className="bg-indigo-50 border border-indigo-200 text-indigo-700 px-4 py-3 rounded relative mb-6 cursor-pointer hover:bg-indigo-100"
-          onClick={fetchEvents}
-        >
-          <div className="flex items-center justify-center">
-            <Bell className="h-4 w-4 mr-2" />
-            New events available. Click to refresh.
-          </div>
         </div>
       )}
 
@@ -824,6 +820,7 @@ const EventsTab: React.FC<EventsTabProps> = ({ groupId, isAdmin, isMember, userI
                   className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   placeholder="Enter event title"
                   required
+                  autoFocus
                 />
               </div>
               

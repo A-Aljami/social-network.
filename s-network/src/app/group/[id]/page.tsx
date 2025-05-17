@@ -266,7 +266,7 @@ export default function GroupDetails() {
         // If user is a member, fetch members and event notifications
         if (data.is_member) {
           fetchGroupMembers();
-          fetchEventNotifications();
+          // fetchEventNotifications();
         }
         
         // If user is an admin, fetch join requests and pending invitations
@@ -314,26 +314,26 @@ export default function GroupDetails() {
   }, [groupId, router, isAdmin]);
 
   // Fetch event notifications count
-  const fetchEventNotifications = async () => {
-    try {
-      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+  // const fetchEventNotifications = async () => {
+  //   try {
+  //     const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
       
-      const response = await fetch(`${backendUrl}/api/event-notifications`, {
-        credentials: "include",
-      });
+  //     const response = await fetch(`${backendUrl}/api/event-notifications`, {
+  //       credentials: "include",
+  //     });
       
-      if (!response.ok) {
-        console.log(`Failed to fetch event notifications: ${response.status}`);
-        return;
-      }
+  //     if (!response.ok) {
+  //       console.log(`Failed to fetch event notifications: ${response.status}`);
+  //       return;
+  //     }
       
-      const data = await response.json();
-      setEventNotificationCount(data.count || 0);
-    } catch (err) {
-      console.error("Failed to fetch event notifications:", err);
-      // Don't set error state to avoid disrupting UI
-    }
-  };
+  //     const data = await response.json();
+  //     setEventNotificationCount(data.count || 0);
+  //   } catch (err) {
+  //     console.error("Failed to fetch event notifications:", err);
+  //     // Don't set error state to avoid disrupting UI
+  //   }
+  // };
 
   // Setup WebSocket for chat
   useEffect(() => {
