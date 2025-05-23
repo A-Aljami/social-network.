@@ -87,7 +87,7 @@ export default function Chat() {
         }
         
         // Fetch chat history after successful authentication
-        fetchChatHistory();
+        // fetchChatHistory();
       } catch (err) {
         console.error("Auth check error:", err);
         setError("Failed to check authentication status");
