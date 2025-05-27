@@ -35,6 +35,7 @@ type Client struct {
 
 // ChatMessage represents a message received from a client
 type ChatMessage struct {
+	Type    string `json:"type,omitempty"` // Message type (ping, pong, chat, etc.)
 	Content string `json:"content"`
 }
 
@@ -177,6 +178,17 @@ func readMessages(client *Client) {
 		if err := json.Unmarshal(data, &incomingMsg); err != nil {
 			log.Printf("Error unmarshaling message: %v", err)
 			continue
+		}
+
+		// Handle ping message
+		if incomingMsg.Type == "ping" {
+			// Respond with pong
+			pongMsg := map[string]string{"type": "pong"}
+			pongData, err := json.Marshal(pongMsg)
+			if err == nil {
+				client.Send <- pongData
+			}
+			continue // Don't broadcast ping messages
 		}
 
 		// Create a new message with sender info
@@ -347,5 +359,3 @@ func GetUserByID(id int) (*User, error) {
 
 	return user, nil
 }
-
-

@@ -1,1 +1,1 @@
-DROP TABLE IF EXISTS group_messages;
+ALTER TABLE group_messages ADD COLUMN message_type TEXT DEFAULT 'chat';

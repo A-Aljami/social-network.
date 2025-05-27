@@ -128,7 +128,7 @@ func HandleGroupChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	log.Printf("Group chat WebSocket connection attempt by user %d (%s) for group %d", userID, username, groupID)
+	// log.Printf("Group chat WebSocket connection attempt by user %d (%s) for group %d", userID, username, groupID)
 
 	// Upgrade HTTP connection to WebSocket
 	conn, err := groupUpgrader.Upgrade(w, r, nil)
@@ -137,7 +137,7 @@ func HandleGroupChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf("Group chat WebSocket connection established for user %d (%s) in group %d", userID, username, groupID)
+	// log.Printf("Group chat WebSocket connection established for user %d (%s) in group %d", userID, username, groupID)
 
 	// Create a new client
 	client := &GroupClient{
@@ -170,9 +170,10 @@ func HandleGroupChat(w http.ResponseWriter, r *http.Request) {
 	// Add to message history and broadcast
 	broadcastToGroup(groupID, joinMsg)
 
-	// Send message history to new client
-	groupMu.Lock()
-	if messages, ok := groupMessages[groupID]; ok {
+	// Send message history to new client (from DB)
+	messages, err := loadGroupMessagesFromDB(groupID, 100)
+	if err == nil {
+		log.Printf("Loaded messages for group ", groupID, messages)
 		for _, msg := range messages {
 			data, err := json.Marshal(msg)
 			if err != nil {
@@ -181,7 +182,6 @@ func HandleGroupChat(w http.ResponseWriter, r *http.Request) {
 			client.Send <- data
 		}
 	}
-	groupMu.Unlock()
 
 	// Start client handlers
 	go writeGroupMessages(client)
@@ -228,13 +228,12 @@ func GetGroupMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return message history for the group
-	groupMu.Lock()
-	messages := groupMessages[groupID]
-	if messages == nil {
-		messages = []GroupChatMessage{}
+	messages, err := loadGroupMessagesFromDB(groupID, 100)
+	if err != nil {
+		http.Error(w, "Failed to load messages", http.StatusInternalServerError)
+		return
 	}
-	groupMu.Unlock()
-
+	log.Printf("Loaded messages for group ", groupID, messages)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(messages)
 }
@@ -343,6 +342,11 @@ func readGroupMessages(client *GroupClient) {
 
 		// Broadcast the message to the group
 		broadcastToGroup(client.GroupID, msg)
+
+		// Save to DB
+		if err := saveGroupMessageToDB(msg); err != nil {
+			log.Printf("Error saving group message to DB: %v", err)
+		}
 	}
 }
 
@@ -380,4 +384,47 @@ func broadcastToGroup(groupID int, msg GroupChatMessage) {
 		}
 	}
 	groupMu.Unlock()
+}
+
+// Save a group chat message to the database
+func saveGroupMessageToDB(msg GroupChatMessage) error {
+	_, err := db.Exec(`
+		INSERT INTO group_messages (content, sender_id, group_id, sent_at)
+		VALUES (?, ?, ?, ?)
+	`, msg.Content, msg.SenderID, msg.GroupID, msg.Timestamp)
+	return err
+}
+
+// Load last N messages from the database for a group
+func loadGroupMessagesFromDB(groupID int, limit int) ([]GroupChatMessage, error) {
+	rows, err := db.Query(`
+		SELECT id, content, sender_id, group_id, sent_at
+		FROM group_messages
+		WHERE group_id = ?
+		ORDER BY sent_at DESC
+		LIMIT ?
+	`, groupID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var messages []GroupChatMessage
+	for rows.Next() {
+		var msg GroupChatMessage
+		var ts string
+		if err := rows.Scan(&msg.ID, &msg.Content, &msg.SenderID, &msg.GroupID, &ts); err != nil {
+			return nil, err
+		}
+		msg.Timestamp, err = time.Parse("2006-01-02 15:04:05", ts)
+		if err != nil {
+			msg.Timestamp, _ = time.Parse(time.RFC3339Nano, ts)
+		}
+		messages = append(messages, msg)
+	}
+	// Reverse to chronological order
+	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
+		messages[i], messages[j] = messages[j], messages[i]
+	}
+	return messages, nil
 }

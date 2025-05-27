@@ -246,7 +246,7 @@ export default function Chat() {
         setPrivateMessages([]);
       }
       
-      setIsLoading(false); // Set loading to false after successful fetch
+      // setIsLoading(false); // Set loading to false after successful fetch
     } catch (err) {
       console.error("Error fetching private conversation:", err);
       setError("Failed to load conversation");
@@ -374,7 +374,7 @@ export default function Chat() {
       // Connection error
       ws.onerror = (error) => {
         console.error("WebSocket error:", error);
-        setError("Connection error");
+        // setError("Connection error");
       };
 
       // Store the WebSocket reference
@@ -436,22 +436,22 @@ export default function Chat() {
           setError(null);
           
           // Clear previous messages while waiting for history
-          setPrivateMessages([]);
-          setIsLoading(true);
+          // setPrivateMessages([]);
+          // // setIsLoading(true);
           
-          // Set a timeout to stop loading if history isn't received
-          const historyTimeout = setTimeout(() => {
-            setIsLoading(false);
-            // If we still don't have messages, try the old method as fallback
-            if (privateMessages.length === 0) {
-              console.log("History not received via WebSocket, falling back to API call");
-              fetchPrivateConversation(selectedUser.id);
-            }
-          }, 5000); // 5 second timeout
+          // // Set a timeout to stop loading if history isn't received
+          // const historyTimeout = setTimeout(() => {
+          //   setIsLoading(false);
+          //   // If we still don't have messages, try the old method as fallback
+          //   if (privateMessages.length === 0) {
+          //     console.log("History not received via WebSocket, falling back to API call");
+          //     fetchPrivateConversation(selectedUser.id);
+          //   }
+          // }, 5000); // 5 second timeout
           
-          // Store the timeout ID so we can clear it when history is received
-          // We'll use a ref to store it
-          historyTimeoutRef.current = historyTimeout;
+          // // Store the timeout ID so we can clear it when history is received
+          // // We'll use a ref to store it
+          // historyTimeoutRef.current = historyTimeout;
         };
         
         // Listen for messages
@@ -489,7 +489,7 @@ export default function Chat() {
                   console.log("Filtered conversation history:", filteredMessages.length, "messages");
                   
                   setPrivateMessages(filteredMessages);
-                  setIsLoading(false); // Set loading to false after receiving history
+                  // setIsLoading(false); // Set loading to false after receiving history
                   
                   // Mark messages as read on the client side
                   filteredMessages.forEach((msg: PrivateMessage) => {
@@ -656,7 +656,7 @@ export default function Chat() {
         // Connection error
         ws.onerror = (error) => {
           console.error("Private WebSocket error:", error);
-          setError("Private connection error");
+          // setError("Private connection error");
         };
         
         // Store the WebSocket reference
@@ -818,19 +818,21 @@ export default function Chat() {
         
         setPrivateMessages(prev => [...prev, tempMessage]);
         
-        // Update the selected user's last_message_time and has_messages
-        setUsers(prevUsers => {
-          return prevUsers.map(user => {
-            if (user.id === selectedUser.id) {
-              return {
-                ...user,
-                last_message_time: new Date().toISOString(),
-                has_messages: true
-              };
-            }
-            return user;
-          });
-        });
+       // Update user's last message time
+       setUsers(prevUsers => 
+        prevUsers.map(user => 
+          user.id === selectedUser.id 
+            ? {...user, last_message_time: new Date().toISOString(), has_messages: true}
+            : user
+        )
+      );
+      
+      // Clear input
+      setNewMessage("");
+      setIsTyping(false);
+      if (typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current);
+      }
       } catch (err) {
         console.error("Error sending private message:", err);
         setError("Failed to send private message. Please try again.");
@@ -1025,14 +1027,7 @@ export default function Chat() {
     }
   };
 
-  // Loading state
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin text-gray-500" />
-      </div>
-    );
-  }
+
 
   return (
     <div className="min-h-screen bg-gray-50 p-2 md:p-4">
@@ -1059,21 +1054,13 @@ export default function Chat() {
             <div className="p-2">
               {users.length === 0 ? (
                 <div className="text-center text-gray-500 py-4">
-                  <p>No users found</p>
-                  <a 
-                    href="http://localhost:8080/api/dev/create-test-users" 
-                    target="_blank" 
-                    rel="noopener noreferrer"
-                    className="text-xs text-blue-600 hover:underline mt-2 inline-block"
-                  >
-                    Create Test Users
-                  </a>
+                
                   {/* Debug info */}
                   <div className="mt-3 text-xs text-left bg-gray-100 p-2 rounded">
-                    <p>Debug Info:</p>
+                    {/* <p>Debug Info:</p>
                     <p>Current user ID: {userId || 'Not set'}</p>
                     <p>Is loading: {isLoading ? 'Yes' : 'No'}</p>
-                    <p>Error: {error || 'None'}</p>
+                    <p>Error: {error || 'None'}</p> */}
                   </div>
                 </div>
               ) : (
@@ -1197,29 +1184,7 @@ export default function Chat() {
                 </button> */}
                 
                 {/* Connection status */}
-                <div className="text-sm ml-3">
-                  {activeChat === "global" ? (
-                    isConnected ? (
-                      <span className="text-green-500 flex items-center">
-                        <span className="h-2 w-2 rounded-full bg-green-500 mr-1"></span>
-                      </span>
-                    ) : (
-                      <span className="text-red-500 flex items-center">
-                        <span className="h-2 w-2 rounded-full bg-red-500 mr-1"></span>
-                      </span>
-                    )
-                  ) : (
-                    isPrivateConnected ? (
-                      <span className="text-green-500 flex items-center">
-                        <span className="h-2 w-2 rounded-full bg-green-500 mr-1"></span>
-                      </span>
-                    ) : (
-                      <span className="text-red-500 flex items-center">
-                        <span className="h-2 w-2 rounded-full bg-red-500 mr-1"></span>
-                      </span>
-                    )
-                  )}
-                </div>
+               
               </div>
             </div>
 
@@ -1301,18 +1266,17 @@ export default function Chat() {
                   })
                 )
               ) : (
-                // Private Chat Messages
-                !selectedUser ? (
-                  <div className="flex items-center justify-center h-full text-gray-400">
-                    Select a user to start a private conversation
-                  </div>
-                ) : privateMessages.length === 0 ? (
-                  <div className="flex items-center justify-center h-full text-gray-400">
-                    No messages yet. Start a conversation with {formatUserName(selectedUser)}!
-                  </div>
-                ) : (
-                  <>
-                    {privateMessages.map((message, index) => {
+                activeChat === "private" && (
+                  !selectedUser ? (
+                    <div className="flex items-center justify-center h-full text-gray-400">
+                      Select a user to start a private conversation
+                    </div>
+                  ) : privateMessages.length === 0 ? (
+                    <div className="flex items-center justify-center h-full text-gray-400">
+                      No messages yet. Start a conversation with {formatUserName(selectedUser)}!
+                    </div>
+                  ) : (
+                    privateMessages.map((message, index) => {
                       const isCurrentUser = message.sender_id === userId;
                       
                       return (
@@ -1357,29 +1321,12 @@ export default function Chat() {
                           </div>
                         </div>
                       );
-                    })}
-                    
-                    {/* Typing indicator */}
-                    {selectedUser && typingUsers[selectedUser.id] && (
-                      <div className="flex items-start mb-4 justify-start">
-                        <div className="h-8 w-8 rounded-full bg-blue-200 flex items-center justify-center text-blue-700 mr-2">
-                          {selectedUser && ((selectedUser.first_name && selectedUser.first_name.charAt(0)) || 
-                           (selectedUser.last_name && selectedUser.last_name.charAt(0)) || 
-                           (selectedUser.email && selectedUser.email.charAt(0)) || 
-                           '#').toUpperCase()}
-                        </div>
-                        <div className="bg-gray-200 text-gray-800 rounded-tl-lg rounded-tr-lg rounded-br-lg px-3 py-2 shadow-sm">
-                          <div className="flex space-x-1">
-                            <div className="w-2 h-2 bg-gray-500 rounded-full animate-bounce" style={{ animationDelay: "0ms" }}></div>
-                            <div className="w-2 h-2 bg-gray-500 rounded-full animate-bounce" style={{ animationDelay: "150ms" }}></div>
-                            <div className="w-2 h-2 bg-gray-500 rounded-full animate-bounce" style={{ animationDelay: "300ms" }}></div>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </>
+                    })
+                  )
                 )
               )}
+
+             
               <div ref={messagesEndRef} />
             </div>
 

@@ -174,7 +174,7 @@ func GetGroups(w http.ResponseWriter, r *http.Request) {
 		// Parse created_at
 		t, err := time.Parse("2006-01-02 15:04:05", createdAt)
 		if err != nil {
-			log.Printf("Failed to parse timestamp: %v", err)
+			// log.Printf("Failed to parse timestamp: %v", err)
 			t = time.Now()
 		}
 		group.CreatedAt = t
@@ -768,7 +768,7 @@ func GetGroupMembers(w http.ResponseWriter, r *http.Request) {
 		// Parse joined_at
 		t, err := time.Parse("2006-01-02 15:04:05", joinedAt)
 		if err != nil {
-			log.Printf("Failed to parse timestamp: %v", err)
+			// log.Printf("Failed to parse timestamp: %v", err)
 			t = time.Now()
 		}
 		member.JoinedAt = t
@@ -844,7 +844,7 @@ func GetUserInvitations(w http.ResponseWriter, r *http.Request) {
 		// Parse invited_at
 		t, err := time.Parse("2006-01-02 15:04:05", invitedAt)
 		if err != nil {
-			log.Printf("Failed to parse timestamp: %v", err)
+			// log.Printf("Failed to parse timestamp: %v", err)
 			t = time.Now()
 		}
 		invitation.InvitedAt = t
@@ -1088,7 +1088,7 @@ func GetGroupPendingAdminInvitations(w http.ResponseWriter, r *http.Request) {
 		// Parse invited_at
 		t, err := time.Parse("2006-01-02 15:04:05", invitedAt)
 		if err != nil {
-			log.Printf("Failed to parse timestamp: %v", err)
+			// log.Printf("Failed to parse timestamp: %v", err)
 			t = time.Now()
 		}
 		invitation.InvitedAt = t
@@ -1254,7 +1254,7 @@ func GetUserJoinRequests(w http.ResponseWriter, r *http.Request) {
 		// Parse requested_at
 		t, err := time.Parse("2006-01-02 15:04:05", requestedAt)
 		if err != nil {
-			log.Printf("Failed to parse timestamp: %v", err)
+			// log.Printf("Failed to parse timestamp: %v", err)
 			t = time.Now()
 		}
 		request.RequestedAt = t
@@ -1369,7 +1369,7 @@ func GetGroupRequests(w http.ResponseWriter, r *http.Request) {
 		// Parse requested_at
 		t, err := time.Parse("2006-01-02 15:04:05", requestedAt)
 		if err != nil {
-			log.Printf("Failed to parse timestamp: %v", err)
+			// log.Printf("Failed to parse timestamp: %v", err)
 			t = time.Now()
 		}
 		request.RequestedAt = t
@@ -1437,7 +1437,7 @@ func GetAllPublicGroups(w http.ResponseWriter, r *http.Request) {
 		// Parse created_at
 		t, err := time.Parse("2006-01-02 15:04:05", createdAt)
 		if err != nil {
-			log.Printf("Failed to parse timestamp: %v", err)
+			// log.Printf("Failed to parse timestamp: %v", err)
 			t = time.Now()
 		}
 		group.CreatedAt = t

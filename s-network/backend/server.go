@@ -263,6 +263,7 @@ func main() {
 	r.HandleFunc("/api/ws", handlers.HandleWebSocket)
 	r.HandleFunc("/api/notifications/ws", handlers.HandleNotificationsWebSocket)
 	r.HandleFunc("/api/chat/private-messages/ws", handlers.HandlePrivateMessageWS)
+	// r.HandleFunc("/api/group/ws", handlers.HandleGroupUpdatesWebSocket)
 
 	// WebSocket endpoint for private messages
 	r.HandleFunc("/api/private-messages/ws", handlers.HandlePrivateMessageWS)

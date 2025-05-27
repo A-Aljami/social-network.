@@ -459,7 +459,7 @@ func getConversationHistory(userID, otherUserID int64) ([]PrivateMessage, error)
 		// Parse timestamp
 		msg.Timestamp, err = time.Parse("2006-01-02 15:04:05", timestamp)
 		if err != nil {
-			log.Printf("Error parsing timestamp: %v", err)
+			// log.Printf("Error parsing timestamp: %v", err)
 			msg.Timestamp = time.Now() // Fallback
 		}
 

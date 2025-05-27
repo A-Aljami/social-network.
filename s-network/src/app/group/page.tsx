@@ -31,6 +31,8 @@ export default function Groups() {
     const [wsConnected, setWsConnected] = useState(false);
     const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
     const lastFetchTimeRef = useRef<number>(0);
+    const wsRetryCountRef = useRef<number>(0);
+    const maxWsRetries = 3;
 
     // Fetch groups from the API
     const fetchGroups = useCallback(async (isAutoRefresh = false) => {
@@ -98,14 +100,23 @@ export default function Groups() {
     useEffect(() => {
         // Set up WebSocket connection
         const setupWebSocket = () => {
+            // Don't attempt WebSocket if we've exceeded retry limit
+            if (wsRetryCountRef.current >= maxWsRetries) {
+                console.log('Max WebSocket retry attempts reached. Falling back to polling only.');
+                return;
+            }
+           
             try {
                 const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
-                const wsUrl = backendUrl.replace(/^http/, 'ws');
-                const socket = new WebSocket(`${wsUrl}/api/groups/ws`);
+                // Properly construct WebSocket URL
+                const wsUrl = backendUrl.replace(/^https?/, 'ws');
+                // console.log('Attempting WebSocket connection to:', `${wsUrl}/api/group/ws`);
+                const socket = new WebSocket(`${wsUrl}/api/group/ws`);
                 
                 socket.onopen = () => {
-                    console.log('WebSocket connection established for groups');
+                    // console.log(`WebSocket connection established for groups at ${wsUrl}/api/group/ws`);
                     setWsConnected(true);
+                    wsRetryCountRef.current = 0; // Reset retry count on successful connection
                     
                     // If we had a reconnect timeout, clear it
                     if (reconnectTimeoutRef.current) {
@@ -142,24 +153,32 @@ export default function Groups() {
                 };
                 
                 socket.onclose = (event) => {
-                    console.log('WebSocket connection closed', event);
+                    console.log('WebSocket connection closed', event.code, event.reason);
                     setWsConnected(false);
                     
                     // Attempt to reconnect with exponential backoff
-                    if (!event.wasClean) {
-                        const reconnectDelay = Math.min(30000, (reconnectTimeoutRef.current ? 5000 : 1000) * 1.5);
-                        console.log(`Attempting to reconnect in ${reconnectDelay/1000} seconds`);
+                    if (!event.wasClean && wsRetryCountRef.current < maxWsRetries) {
+                        wsRetryCountRef.current += 1;
+                        const reconnectDelay = Math.min(30000, 1000 * Math.pow(2, wsRetryCountRef.current));
+                        console.log(`Attempting to reconnect (${wsRetryCountRef.current}/${maxWsRetries}) in ${reconnectDelay/1000} seconds`);
                         
                         reconnectTimeoutRef.current = setTimeout(() => {
                             if (wsRef.current?.readyState !== WebSocket.OPEN) {
                                 setupWebSocket();
                             }
                         }, reconnectDelay);
+                    } else if (wsRetryCountRef.current >= maxWsRetries) {
+                        console.log('Max WebSocket reconnection attempts reached. Real-time updates disabled.');
                     }
                 };
                 
-                socket.onerror = (error) => {
-                    console.error('WebSocket error:', error);
+                socket.onerror = (event) => {
+                    // Try to extract more info from the event
+                    let errorMsg = 'WebSocket error';
+                    if (event && 'message' in event) errorMsg += `: ${event.message}`;
+                    if (event && 'type' in event) errorMsg += ` (type: ${event.type})`;
+                    console.log(errorMsg, event);
+                    wsRetryCountRef.current += 1;
                 };
                 
                 wsRef.current = socket;
@@ -170,7 +189,7 @@ export default function Groups() {
         
         // Initial fetch and WebSocket setup
         fetchGroups();
-        setupWebSocket();
+        // setupWebSocket();
         
         // Cleanup on unmount
         return () => {
@@ -261,11 +280,11 @@ export default function Groups() {
                         <div className="flex items-center">
                             <h1 className="text-3xl font-bold text-gray-900">Groups</h1>
                             <p className="text-gray-500 mt-1 ml-4">Discover and join communities</p>
-                            {wsConnected && (
-                                <div className="ml-4 bg-green-500 text-white text-xs font-bold px-2 py-1 rounded-full">
-                                    Live
-                                </div>
-                            )}
+                            {/* WebSocket connection status */}
+                            <div className="ml-4 flex items-center">
+                                <div className={`w-2 h-2 rounded-full mr-2 ${wsConnected ? 'bg-green-500' : 'bg-gray-400'}`}></div>
+                                
+                            </div>
                         </div>
                         <button 
                             onClick={() => setShowCreateModal(true)}

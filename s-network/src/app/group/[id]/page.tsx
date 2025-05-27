@@ -111,6 +111,27 @@ export default function GroupDetails() {
   const notificationWsRef = useRef<WebSocket | null>(null);
   const [notificationWsConnected, setNotificationWsConnected] = useState(false);
 
+  // Helper function to check authentication
+  const checkAuthentication = async () => {
+    try {
+      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      const response = await fetch(`${backendUrl}/api/auth/check`, {
+        credentials: "include",
+      });
+      
+      if (!response.ok) {
+        console.error('Authentication check failed:', response.status);
+        return false;
+      }
+      
+      const data = await response.json();
+      return data.authenticated === true;
+    } catch (err) {
+      console.error('Error checking authentication:', err);
+      return false;
+    }
+  };
+
   const fetchGroupMembers = async () => {
     try {
       const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
@@ -209,7 +230,7 @@ export default function GroupDetails() {
       };
 
       ws.onerror = (error) => {
-        console.error("WebSocket error:", error);
+        console.log("WebSocket error:", error);
         setNotificationWsConnected(false);
       };
 
@@ -345,7 +366,9 @@ export default function GroupDetails() {
       const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
       
       try {
-        const ws = new WebSocket(`ws://${backendUrl.replace(/^https?:\/\//, '')}/api/group/${groupId}/chat`);
+        // Convert HTTP URL to WebSocket URL properly
+        const wsUrl = backendUrl.replace(/^http/, 'ws');
+        const ws = new WebSocket(`${wsUrl}/api/group/${groupId}/chat`);
         
         ws.onopen = () => {
           console.log('Group chat WebSocket connected');
@@ -414,20 +437,54 @@ export default function GroupDetails() {
   const fetchChatMessages = async () => {
     try {
       setIsLoadingChat(true);
+      
+      // Check authentication first
+      const isAuthenticated = await checkAuthentication();
+      if (!isAuthenticated) {
+        console.error('User is not authenticated, cannot fetch chat messages');
+        setMessages([]);
+        setError('Please log in to view chat messages.');
+        return;
+      }
+      
       const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
+      
+      console.log(`Fetching chat messages for group ${groupId}`);
+      console.log(`Request URL: ${backendUrl}/api/group/${groupId}/messages`);
+      
       const response = await fetch(`${backendUrl}/api/group/${groupId}/messages`, {
-        credentials: 'include',
+        credentials: "include",
+        headers: {
+          "Accept": "application/json",
+          "Content-Type": "application/json"
+        }
       });
       
+      console.log(`Response status: ${response.status}`);
+      console.log(`Response headers:`, Object.fromEntries([...response.headers.entries()]));
+      
       if (!response.ok) {
-        throw new Error(`HTTP error! Status: ${response.status}`);
+        const errorText = await response.text();
+      
+        // if (response.status === 401) {
+        //   console.error('Authentication failed - user may need to log in again');
+        //   // Don't throw error for 401, just set empty messages
+        //   // setMessages([]);
+        //   return;
+        // }
+        
+        throw new Error(`HTTP error! Status: ${response.status}, Body: ${errorText}`);
       }
       
       const data = await response.json();
+      console.log(`Received ${Array.isArray(data) ? data.length : 0} messages`);
       setMessages(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error('Failed to fetch chat messages:', err);
-      setError('Failed to load chat history. Please try refreshing the page.');
+      // Don't show error for authentication issues, just log them
+      if (err.message && !err.message.includes('401')) {
+        setError('Failed to load chat history. Please try refreshing the page.');
+      }
     } finally {
       setIsLoadingChat(false);
     }
